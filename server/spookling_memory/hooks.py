@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import string
 from pathlib import Path
 
 from .core.recall import ABSTAIN
@@ -36,6 +37,30 @@ MASK = "[secret]"
 MASK_INPUT_MAX = TURN_CAP + 256  # only this much of a turn is masked: some patterns rescan a run from each start
 _NAME = r"(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)"
 I = re.I
+
+# the prose rule's guards: a value that reads as a word, a template, a sequence, a UUID or a dummy is left alone
+SEQUENCES = (string.ascii_uppercase * 2 + string.digits + "+/", string.digits + string.ascii_uppercase * 2 + "+/",
+             "0123456789ABCDEF" * 2)  # detect-secrets is_sequential_string
+TEMPLATE = re.compile(r"^(?:\$\{.*\}|\$\w+|\{\{.*\}\}|<.*>|%\w+%|@\w+@)$")  # gitleaks allowlist, detect-secrets is_templated_secret
+UUID = re.compile(r"^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$", I)
+DUMMY = {"changeme", "password", "example", "placeholder", "redacted", "dummy", "xxxxxx", "secret", "null", "none", "true", "false"}
+
+
+def _not_secret(value: str) -> bool:
+    return (not value or value == MASK or value.lower() in DUMMY or re.fullmatch(r"[A-Za-z_.-]+", value) is not None
+            or TEMPLATE.match(value) is not None or UUID.match(value) is not None
+            or any(value.upper() in s for s in SEQUENCES))
+
+
+def _prose(m: re.Match) -> str:
+    """The prose rule: "the db password is X" keeps its words and masks X, unless X reads as a word, a template or a dummy."""
+    value = m[1].rstrip(".,;:!?)")
+    if _not_secret(value):
+        return m[0]
+    start = m.start(1) - m.start()
+    return m[0][:start] + MASK + m[0][start + len(value):]
+
+
 # The same list, in the same order, as cli/src/mask.js (both are tested against cli/test/fixtures/secret-vectors.json).
 PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))"), MASK),
@@ -57,12 +82,14 @@ PATTERNS = [
     (re.compile(r"\bwhsec_[A-Za-z0-9]{16,}"), MASK),
     (re.compile(r"\bspk_[A-Za-z0-9_-]{20,}"), MASK),
     (re.compile(r"\b[\w.-]{0,40}" + _NAME + r"""[\w.-]{0,40}["']?\s*[=:]\s*(?!\[secret\])(?:"[^"]*"|'[^']*'|\S+)""", I), MASK),
+    (re.compile(r"""\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+[`'"]?([^\s`'"]{6,128})""", I), _prose),
 ]
 
 
-def mask_secrets(text: str) -> str:
-    """Mask secrets in the first MASK_INPUT_MAX characters (callers cut a turn to TURN_CAP anyway); the rest is dropped."""
-    text = text[:MASK_INPUT_MAX]
+def mask_secrets(text: str, limit: int | None = MASK_INPUT_MAX) -> str:
+    """Mask secrets in the first limit characters (callers cut a turn to TURN_CAP anyway); the rest is dropped.
+    limit=None masks all of it: only for text already bounded, such as a recalled context."""
+    text = text[:limit]
     for rx, to in PATTERNS:
         text = rx.sub(to, text)
     return text

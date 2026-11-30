@@ -325,3 +325,12 @@ def test_empty_turns_hold_their_place_and_old_parts_still_line_up(open_store, tm
         {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Shipped."}]}}])
     c.post("/v1/hook/stop", json={**STOP, "session_id": "old", "transcript_path": str(path)})
     assert [(e.session_id, e.text) for e in store.mem.log.events if e.session_id.startswith("old#")][4:] == [("old#e6-7", "Shipped.")]
+
+
+def test_ingest_masks_each_turn(open_store):
+    store = open_store()
+    said = ["my password for staging is hunter2 btw", "deploy with token=abc123def456 today"]
+    assert client(store).post("/v1/ingest", json={"id": "s1", "ts": NOW, "turns": turns(said)}).json()["logged"] == 4
+    log = "\n".join(store.mem.log.lines()[0])
+    assert "hunter2" not in log and "abc123def456" not in log
+    assert "my password for staging is [secret] btw" in log and "deploy with [secret] today" in log

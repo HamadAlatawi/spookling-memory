@@ -13,6 +13,26 @@ export const MASK_INPUT_MAX = TURN_CAP + 256;
 // the \b[\w.-]{0,40} prefix and suffix are bounded so a long "a.a.a." run cannot make the keyword search quadratic
 const NAME = '(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)';
 
+// the prose rule's guards: a value that reads as a word, a template, a sequence, a UUID or a dummy is left alone
+const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const SEQUENCES = [`${UPPER}${UPPER}0123456789+/`, `0123456789${UPPER}${UPPER}+/`, '0123456789ABCDEF'.repeat(2)]; // detect-secrets is_sequential_string
+const TEMPLATE = /^(?:\$\{.*\}|\$\w+|\{\{.*\}\}|<.*>|%\w+%|@\w+@)$/; // gitleaks allowlist, detect-secrets is_templated_secret
+const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+const DUMMY = new Set(['changeme', 'password', 'example', 'placeholder', 'redacted', 'dummy', 'xxxxxx', 'secret', 'null', 'none', 'true', 'false']);
+
+function notSecret(value) {
+  return !value || value === MASK || DUMMY.has(value.toLowerCase()) || /^[A-Za-z_.-]+$/.test(value)
+    || TEMPLATE.test(value) || UUID.test(value) || SEQUENCES.some((s) => s.includes(value.toUpperCase()));
+}
+
+// the captured value is always the end of the match
+function prose(match, raw) {
+  const value = raw.replace(/[.,;:!?)]+$/, '');
+  if (notSecret(value)) return match;
+  const start = match.length - raw.length;
+  return match.slice(0, start) + MASK + raw.slice(value.length);
+}
+
 const PATTERNS = [
   // a private key block; one cut off by the turn cap has no END line, so it runs to the end of the text
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))/g, MASK],
@@ -36,6 +56,9 @@ const PATTERNS = [
   // NAME=value, name: value, "apiKey": "value"; the = or : must follow the name, so "the token is valid" is left alone;
   // a value an earlier pattern already masked (?token=[secret]&page=2) is not eaten again
   [new RegExp(`\\b[\\w.-]{0,40}${NAME}[\\w.-]{0,40}["']?\\s*[=:]\\s*(?!\\[secret\\])(?:"[^"]*"|'[^']*'|\\S+)`, 'gi'), MASK],
+  // prose, "the db password is X": only X is masked, unless it reads as a word, a template or a dummy (gitleaks generic-api-key
+  // shape, with a copula, since no scanner covers prose)
+  [/\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+[`'"]?([^\s`'"]{6,128})/gi, prose],
 ];
 
 // Only the first MASK_INPUT_MAX characters are masked and returned: callers cut a turn to TURN_CAP afterwards,
