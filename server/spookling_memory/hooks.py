@@ -88,7 +88,7 @@ PATTERNS = [
 
 def mask_secrets(text: str, limit: int | None = MASK_INPUT_MAX) -> str:
     """Mask secrets in the first limit characters (callers cut a turn to TURN_CAP anyway); the rest is dropped.
-    limit=None masks all of it: only for text already bounded, such as a recalled context."""
+    limit=None masks all of it and drops nothing: for text stored as sent, or already bounded, such as a recalled context."""
     text = text[:limit]
     for rx, to in PATTERNS:
         text = rx.sub(to, text)

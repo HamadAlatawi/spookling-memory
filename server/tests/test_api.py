@@ -334,3 +334,11 @@ def test_ingest_masks_each_turn(open_store):
     log = "\n".join(store.mem.log.lines()[0])
     assert "hunter2" not in log and "abc123def456" not in log
     assert "my password for staging is [secret] btw" in log and "deploy with [secret] today" in log
+
+
+def test_ingest_masks_a_long_turn_and_drops_none_of_it(open_store):
+    store = open_store()
+    said = "word " * 10_000 + "the db password is Falcon-Ledger-2291 END-MARKER-77"  # past MASK_INPUT_MAX
+    client(store).post("/v1/ingest", json={"id": "s1", "ts": NOW, "turns": turns([said])})
+    log = "\n".join(store.mem.log.lines()[0])
+    assert "END-MARKER-77" in log and "Falcon-Ledger-2291" not in log
