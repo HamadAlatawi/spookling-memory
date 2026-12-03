@@ -367,6 +367,8 @@ class Store:
 
     def compact(self, session_id: str) -> dict:
         """Keep the session's rules, decisions, values, dates, paths and names verbatim; returns <invariant>."""
+        from .hooks import mask_secrets  # hooks imports this module
+
         with self._busy(self.wait):
             m = self.mem
             evs = [e for e in m.log.events if e.session_id == session_id or e.session_id.startswith(session_id + "#")]
@@ -378,7 +380,7 @@ class Store:
                 m.staging += new
                 self._flush()
             with R.unpinned(m, R.latest(m.log.decisions)):
-                return {"block": m.invariant_block(), "kept": len(new)}
+                return {"block": mask_secrets(m.invariant_block(), limit=None), "kept": len(new)}  # as retrieve: the LOG may hold one
 
     def reset(self, note: str = "", at: str | None = None) -> dict:
         with self._busy(self.wait):

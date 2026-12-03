@@ -204,3 +204,10 @@ def test_retrieve_masks_a_secret_the_log_already_holds(open_store):
     got = s.retrieve(q, NOW)
     assert "Falcon-Ledger-2291" not in got["context"] + got["digest"]
     assert "db password is [secret]" in got["context"]
+
+
+def test_compact_masks_a_secret_the_log_already_holds(open_store):
+    s = open_store()
+    s.ingest("s1", turns(["We decided the db password is Falcon-Ledger-2291."]), "2025-02-01T10:00:00Z")
+    block = s.compact("s1")["block"]
+    assert "Falcon-Ledger-2291" not in block and "the db password is [secret]" in block

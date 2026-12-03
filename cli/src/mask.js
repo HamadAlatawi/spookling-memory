@@ -11,7 +11,7 @@ export const TURN_CAP = 30000;
 export const MASK_INPUT_MAX = TURN_CAP + 256;
 
 // the \b[\w.-]{0,40} prefix and suffix are bounded so a long "a.a.a." run cannot make the keyword search quadratic
-const NAME = '(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)';
+const NAME = '(?:secret|token(?!i[sz])|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)';
 
 // the prose rule's guards: a value that reads as a word, a template, a sequence, a UUID or a dummy is left alone
 const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -19,6 +19,8 @@ const SEQUENCES = [`${UPPER}${UPPER}0123456789+/`, `0123456789${UPPER}${UPPER}+/
 const TEMPLATE = /^(?:\$\{.*\}|\$\w+|\{\{.*\}\}|<.*>|%\w+%|@\w+@)$/; // gitleaks allowlist, detect-secrets is_templated_secret
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const DUMMY = new Set(['changeme', 'password', 'example', 'placeholder', 'redacted', 'dummy', 'xxxxxx', 'secret', 'null', 'none', 'true', 'false']);
+// a fact about a secret, not its value: "the token budget is 200000"
+const METADATA = /(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation)\b/i;
 
 function notSecret(value) {
   return !value || value === MASK || DUMMY.has(value.toLowerCase()) || /^[A-Za-z_.-]+$/.test(value)
@@ -28,8 +30,8 @@ function notSecret(value) {
 // the captured value is always the end of the match
 function prose(match, raw) {
   const value = raw.replace(/[.,;:!?)]+$/, '');
-  if (notSecret(value)) return match;
   const start = match.length - raw.length;
+  if (notSecret(value) || METADATA.test(match.slice(0, start))) return match;
   return match.slice(0, start) + MASK + raw.slice(value.length);
 }
 

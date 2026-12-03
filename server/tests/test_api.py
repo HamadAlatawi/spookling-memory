@@ -1,6 +1,7 @@
 """The HTTP API through FastAPI's TestClient, and the hooks' server side on a fake Claude Code transcript."""
 import json
 import os
+import time
 
 import pytest
 from conftest import HISTORY, NOW, TAGS, Stub, turns
@@ -342,3 +343,18 @@ def test_ingest_masks_a_long_turn_and_drops_none_of_it(open_store):
     client(store).post("/v1/ingest", json={"id": "s1", "ts": NOW, "turns": turns([said])})
     log = "\n".join(store.mem.log.lines()[0])
     assert "END-MARKER-77" in log and "Falcon-Ledger-2291" not in log
+
+
+def test_masking_all_of_a_long_turn_is_linear_and_catches_a_secret_cut_by_a_piece():
+    from spookling_memory.hooks import MASK_INPUT_MAX, mask_secrets
+
+    started = time.monotonic()
+    mask_secrets("eyJ-" * 60_000, limit=None)  # one scan of it all takes 6 seconds: the JWT pattern rescans from each start
+    assert time.monotonic() - started < 3
+    said = "the db password is Falcon-Ledger-2291 and the rest"
+    for k in range(len(said)):  # the cut falls on each place in the sentence
+        text = ("word " * MASK_INPUT_MAX)[: MASK_INPUT_MAX - k - 1] + " " + said + " more" * 100 + " END"
+        got = mask_secrets(text, limit=None)
+        assert "Falcon" not in got and "2291" not in got and got.endswith(" END") and "the db password is [secret] and" in got
+    key = "-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD\n" * 10_000 + "-----END RSA PRIVATE KEY-----"
+    assert "QUJD" not in mask_secrets("x " * 10_000 + key, limit=None)

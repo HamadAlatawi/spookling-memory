@@ -35,7 +35,7 @@ NOISE = re.compile(r"""^\s*(?:
     )""", re.X)
 MASK = "[secret]"
 MASK_INPUT_MAX = TURN_CAP + 256  # only this much of a turn is masked: some patterns rescan a run from each start
-_NAME = r"(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)"
+_NAME = r"(?:secret|token(?!i[sz])|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)"
 I = re.I
 
 # the prose rule's guards: a value that reads as a word, a template, a sequence, a UUID or a dummy is left alone
@@ -44,6 +44,10 @@ SEQUENCES = (string.ascii_uppercase * 2 + string.digits + "+/", string.digits + 
 TEMPLATE = re.compile(r"^(?:\$\{.*\}|\$\w+|\{\{.*\}\}|<.*>|%\w+%|@\w+@)$")  # gitleaks allowlist, detect-secrets is_templated_secret
 UUID = re.compile(r"^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$", I)
 DUMMY = {"changeme", "password", "example", "placeholder", "redacted", "dummy", "xxxxxx", "secret", "null", "none", "true", "false"}
+
+# a fact about a secret, not its value: "the token budget is 200000"
+METADATA = re.compile(r"(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation)\b", I)
+SEAM = 300  # past the longest value the prose rule takes (128), its keyword and its filler
 
 
 def _not_secret(value: str) -> bool:
@@ -55,9 +59,9 @@ def _not_secret(value: str) -> bool:
 def _prose(m: re.Match) -> str:
     """The prose rule: "the db password is X" keeps its words and masks X, unless X reads as a word, a template or a dummy."""
     value = m[1].rstrip(".,;:!?)")
-    if _not_secret(value):
-        return m[0]
     start = m.start(1) - m.start()
+    if _not_secret(value) or METADATA.search(m[0][:start]):
+        return m[0]
     return m[0][:start] + MASK + m[0][start + len(value):]
 
 
@@ -88,9 +92,25 @@ PATTERNS = [
 
 def mask_secrets(text: str, limit: int | None = MASK_INPUT_MAX) -> str:
     """Mask secrets in the first limit characters (callers cut a turn to TURN_CAP anyway); the rest is dropped.
-    limit=None masks all of it and drops nothing: for text stored as sent, or already bounded, such as a recalled context."""
+    limit=None masks all of it and drops nothing."""
     text = text[:limit]
-    for rx, to in PATTERNS:
+    if len(text) <= MASK_INPUT_MAX:
+        return _apply(text, PATTERNS)
+    # piece by piece, since some patterns rescan a run from each start; a key block may span pieces, so it goes first
+    text, out = _apply(text, PATTERNS[:1]), ""
+    while text:
+        cut = len(text) if len(text) <= MASK_INPUT_MAX else max(text.rfind("\n", 1, MASK_INPUT_MAX), text.rfind(" ", MASK_INPUT_MAX - SEAM, MASK_INPUT_MAX))
+        cut = cut if cut > 0 else MASK_INPUT_MAX
+        piece, text = _apply(text[:cut], PATTERNS), text[cut:]
+        n = len(out) - SEAM if len(out) > SEAM else 0
+        # "password is" can end one piece and its value start the next
+        # ponytail: a secret inside a run of MASK_INPUT_MAX characters with no space can be cut in two and half kept
+        out = out[:n] + _apply(out[n:] + piece[:SEAM], PATTERNS) + piece[SEAM:] if out else piece
+    return out
+
+
+def _apply(text: str, patterns: list) -> str:
+    for rx, to in patterns:
         text = rx.sub(to, text)
     return text
 
