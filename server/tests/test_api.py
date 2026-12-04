@@ -358,3 +358,30 @@ def test_masking_all_of_a_long_turn_is_linear_and_catches_a_secret_cut_by_a_piec
         assert "Falcon" not in got and "2291" not in got and got.endswith(" END") and "the db password is [secret] and" in got
     key = "-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD\n" * 10_000 + "-----END RSA PRIVATE KEY-----"
     assert "QUJD" not in mask_secrets("x " * 10_000 + key, limit=None)
+
+
+def test_a_long_text_is_masked_as_a_short_one_wherever_the_secret_falls():
+    """Found by review: a Cookie header across a piece boundary kept its second cookie. Only the JWT pattern works in pieces now."""
+    from spookling_memory.hooks import MASK_INPUT_MAX, mask_secrets
+
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+    for said in ("Cookie: a=b; sid=Qx72pP9n; c=d", "curl -H x: " + "y" * 400 + " -u bob:Qx72pP9n", 'password="one two Qx72pP9n"',
+                 "the db password is " + "Qx72pP9n" * 60, "authorization: bearer   Qx72pP9n", "auth " + jwt):
+        short = mask_secrets("word " + said + "\nEND")
+        assert "Qx72pP9n" not in short and jwt not in short
+        for k in range(0, len(said) + 8, 7):
+            lead = ("word " * MASK_INPUT_MAX)[: MASK_INPUT_MAX - k - 5]
+            got = mask_secrets(lead + " word " + said + "\nEND", limit=None)
+            assert got == lead + " " + short, (said[:20], k)
+
+
+def test_masking_a_long_text_takes_time_in_step_with_its_length():
+    import time
+
+    from spookling_memory.hooks import PATTERNS, mask_secrets
+
+    for seed in ("eyJ-", "eyJaaaaaa.eyJ-", "curl ", "a-token-", "token is ", "token is \"", "token is 'x ", "a+", 'token="', "cookie: "):
+        at = time.perf_counter()
+        mask_secrets((seed * 300_000)[:300_000], limit=None)
+        assert time.perf_counter() - at < 5, seed  # 0.9 s at worst on a 2025 Mac; all of it at once, the JWT pattern takes 8
+    assert len(PATTERNS) == 20  # a new pattern: is it linear? mask_secrets runs all but the JWT's over the whole text

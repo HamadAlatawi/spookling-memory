@@ -19,20 +19,28 @@ const SEQUENCES = [`${UPPER}${UPPER}0123456789+/`, `0123456789${UPPER}${UPPER}+/
 const TEMPLATE = /^(?:\$\{.*\}|\$\w+|\{\{.*\}\}|<.*>|%\w+%|@\w+@)$/; // gitleaks allowlist, detect-secrets is_templated_secret
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const DUMMY = new Set(['changeme', 'password', 'example', 'placeholder', 'redacted', 'dummy', 'xxxxxx', 'secret', 'null', 'none', 'true', 'false']);
-// a fact about a secret, not its value: "the token budget is 200000"
-const METADATA = /(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation)\b/i;
+// a fact about a secret, not its value: "the token budget is 200000". It starts the phrase ("the password for the token
+// budget" is a password), and no secret is named after it ("the token budget password"). A URL alone is no fact: a webhook's URL is its secret,
+// and so is a secret's endpoint ("the token endpoint" is public, "the secret endpoint" is a webhook).
+const METADATA = /^(?!secret[ \t]+endpoint)(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|(?:api|access)[ _-]?key|key|credentials?)(?:[ \t]+key)?[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation|endpoint|manager|hashing|algorithm|encryption|encoding|format)\b(?!.*\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)\b)/i;
+
+const PROSE = /\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+(?:"([^"\n]{6,})"|'([^'\n]{6,})'|`([^`\n]{6,})`|[`'"]?([^\s`'"]{6,}))/gi;
 
 function notSecret(value) {
-  return !value || value === MASK || DUMMY.has(value.toLowerCase()) || /^[A-Za-z_.-]+$/.test(value)
+  return !value || value === MASK || DUMMY.has(value.toLowerCase()) || /^[A-Za-z_. -]+$/.test(value)
     || TEMPLATE.test(value) || UUID.test(value) || SEQUENCES.some((s) => s.includes(value.toUpperCase()));
 }
 
-// the captured value is always the end of the match
-function prose(match, raw) {
-  const value = raw.replace(/[.,;:!?)]+$/, '');
-  const start = match.length - raw.length;
-  if (notSecret(value) || METADATA.test(match.slice(0, start))) return match;
-  return match.slice(0, start) + MASK + raw.slice(value.length);
+// a value in quotes is all of it; one without runs to the next space. It is always the end of the match, quote aside
+function prose(match, double, single, tick, bare) {
+  const quoted = double ?? single ?? tick;
+  const value = quoted ?? bare.replace(/[.,;:!?)]+$/, '');
+  const start = match.lastIndexOf(quoted ?? bare);
+  if (notSecret(value) || METADATA.test(match.slice(0, start))) {
+    // a quoted value let through can still hold "the password is X": the match took it, so look inside
+    return quoted ? match.slice(0, start) + quoted.replace(new RegExp(PROSE.source, PROSE.flags), prose) + match.slice(start + quoted.length) : match;
+  }
+  return match.slice(0, start) + MASK + match.slice(start + value.length);
 }
 
 const PATTERNS = [
@@ -60,7 +68,7 @@ const PATTERNS = [
   [new RegExp(`\\b[\\w.-]{0,40}${NAME}[\\w.-]{0,40}["']?\\s*[=:]\\s*(?!\\[secret\\])(?:"[^"]*"|'[^']*'|\\S+)`, 'gi'), MASK],
   // prose, "the db password is X": only X is masked, unless it reads as a word, a template or a dummy (gitleaks generic-api-key
   // shape, with a copula, since no scanner covers prose)
-  [/\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+[`'"]?([^\s`'"]{6,128})/gi, prose],
+  [PROSE, prose],
 ];
 
 // Only the first MASK_INPUT_MAX characters are masked and returned: callers cut a turn to TURN_CAP afterwards,

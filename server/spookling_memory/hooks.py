@@ -45,23 +45,28 @@ TEMPLATE = re.compile(r"^(?:\$\{.*\}|\$\w+|\{\{.*\}\}|<.*>|%\w+%|@\w+@)$")  # gi
 UUID = re.compile(r"^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$", I)
 DUMMY = {"changeme", "password", "example", "placeholder", "redacted", "dummy", "xxxxxx", "secret", "null", "none", "true", "false"}
 
-# a fact about a secret, not its value: "the token budget is 200000"
-METADATA = re.compile(r"(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation)\b", I)
-SEAM = 300  # past the longest value the prose rule takes (128), its keyword and its filler
+# a fact about a secret, not its value: "the token budget is 200000". It starts the phrase ("the password for the token
+# budget" is a password), and no secret is named after it ("the token budget password"). A URL alone is no fact: a webhook's URL is its secret,
+# and so is a secret's endpoint ("the token endpoint" is public, "the secret endpoint" is a webhook).
+METADATA = re.compile(r"^(?!secret[ \t]+endpoint)(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|(?:api|access)[ _-]?key|key|credentials?)(?:[ \t]+key)?[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation|endpoint|manager|hashing|algorithm|encryption|encoding|format)\b(?!.*\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)\b)", I)
+PROSE = re.compile(r"""\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+(?:"([^"\n]{6,})"|'([^'\n]{6,})'|`([^`\n]{6,})`|[`'"]?([^\s`'"]{6,}))""", I)
+JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
 
 
 def _not_secret(value: str) -> bool:
-    return (not value or value == MASK or value.lower() in DUMMY or re.fullmatch(r"[A-Za-z_.-]+", value) is not None
+    return (not value or value == MASK or value.lower() in DUMMY or re.fullmatch(r"[A-Za-z_. -]+", value) is not None
             or TEMPLATE.match(value) is not None or UUID.match(value) is not None
             or any(value.upper() in s for s in SEQUENCES))
 
 
 def _prose(m: re.Match) -> str:
     """The prose rule: "the db password is X" keeps its words and masks X, unless X reads as a word, a template or a dummy."""
-    value = m[1].rstrip(".,;:!?)")
-    start = m.start(1) - m.start()
+    n = m.lastindex  # 1 to 3: in quotes, so all of it is the value; 4: up to the next space
+    value = m[n].rstrip(".,;:!?)") if n == 4 else m[n]
+    start = m.start(n) - m.start()
     if _not_secret(value) or METADATA.search(m[0][:start]):
-        return m[0]
+        # a quoted value let through can still hold "the password is X": the match took it, so look inside
+        return m[0] if n == 4 else m[0][:start] + PROSE.sub(_prose, value) + m[0][start + len(value):]
     return m[0][:start] + MASK + m[0][start + len(value):]
 
 
@@ -70,7 +75,7 @@ PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))"), MASK),
     (re.compile(r"\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S+", I), MASK),
     (re.compile(r"\b(?:set-)?cookie\s*:\s*[^\r\n]+", I), MASK),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), MASK),
+    (JWT, MASK),
     (re.compile(r"\b([a-z][a-z0-9+.-]{0,20}://)[^\s:/@]+:[^\s/]+@", I), r"\1" + MASK + "@"),
     (re.compile(r"([?&](?:token|access_token|api[_-]?key|key|password|secret|sig|signature)=)[^&\s#]+", I), r"\1" + MASK),
     (re.compile(r"(\bcurl\b[^\n]{0,500}?\s-u\s+)\S+:\S+", I), r"\1" + MASK),
@@ -86,7 +91,7 @@ PATTERNS = [
     (re.compile(r"\bwhsec_[A-Za-z0-9]{16,}"), MASK),
     (re.compile(r"\bspk_[A-Za-z0-9_-]{20,}"), MASK),
     (re.compile(r"\b[\w.-]{0,40}" + _NAME + r"""[\w.-]{0,40}["']?\s*[=:]\s*(?!\[secret\])(?:"[^"]*"|'[^']*'|\S+)""", I), MASK),
-    (re.compile(r"""\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+[`'"]?([^\s`'"]{6,128})""", I), _prose),
+    (PROSE, _prose),
 ]
 
 
@@ -94,25 +99,22 @@ def mask_secrets(text: str, limit: int | None = MASK_INPUT_MAX) -> str:
     """Mask secrets in the first limit characters (callers cut a turn to TURN_CAP anyway); the rest is dropped.
     limit=None masks all of it and drops nothing."""
     text = text[:limit]
-    if len(text) <= MASK_INPUT_MAX:
-        return _apply(text, PATTERNS)
-    # piece by piece, since some patterns rescan a run from each start; a key block may span pieces, so it goes first
-    text, out = _apply(text, PATTERNS[:1]), ""
-    while text:
-        cut = len(text) if len(text) <= MASK_INPUT_MAX else max(text.rfind("\n", 1, MASK_INPUT_MAX), text.rfind(" ", MASK_INPUT_MAX - SEAM, MASK_INPUT_MAX))
-        cut = cut if cut > 0 else MASK_INPUT_MAX
-        piece, text = _apply(text[:cut], PATTERNS), text[cut:]
-        n = len(out) - SEAM if len(out) > SEAM else 0
-        # "password is" can end one piece and its value start the next
-        # ponytail: a secret inside a run of MASK_INPUT_MAX characters with no space can be cut in two and half kept
-        out = out[:n] + _apply(out[n:] + piece[:SEAM], PATTERNS) + piece[SEAM:] if out else piece
-    return out
-
-
-def _apply(text: str, patterns: list) -> str:
-    for rx, to in patterns:
-        text = rx.sub(to, text)
+    for rx, to in PATTERNS:
+        text = _in_pieces(rx, to, text) if rx is JWT else rx.sub(to, text)
     return text
+
+
+def _in_pieces(rx: re.Pattern, to: str, text: str) -> str:
+    """For the one pattern that rescans a run from each start (6 s on 240,000 characters). The others are linear, so they
+    see the whole text: a header or a quoted value means nothing without its start. Pieces end where no JWT can continue.
+    ponytail: a JWT inside a run of MASK_INPUT_MAX characters with no such place can be cut in two and half kept."""
+    out = []
+    while len(text) > MASK_INPUT_MAX:
+        ends = [m.end() for m in re.finditer(r"[^A-Za-z0-9_.-]", text[:MASK_INPUT_MAX])]
+        cut = ends[-1] if ends else MASK_INPUT_MAX
+        out.append(rx.sub(to, text[:cut]))
+        text = text[cut:]
+    return "".join(out) + rx.sub(to, text)
 
 
 def cap(text: str, n: int = CAP) -> str:
