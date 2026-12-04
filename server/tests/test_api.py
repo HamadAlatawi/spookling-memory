@@ -345,12 +345,24 @@ def test_ingest_masks_a_long_turn_and_drops_none_of_it(open_store):
     assert "END-MARKER-77" in log and "Falcon-Ledger-2291" not in log
 
 
+def _doubling_ratio(text_of, mask) -> float:
+    """Time on twice the text over time on the text, best of two: about 2 when masking is linear, 4 when it is quadratic.
+    A ratio, not seconds, so a slow CI runner (macOS took 3.7 s where a Mac takes 0.9) cannot fail it."""
+    def best(n):
+        times = []
+        for _ in range(2):
+            at = time.perf_counter()
+            mask(text_of(n), limit=None)
+            times.append(time.perf_counter() - at)
+        return min(times)
+    return best(100_000) / max(best(50_000), 1e-3)
+
+
 def test_masking_all_of_a_long_turn_is_linear_and_catches_a_secret_cut_by_a_piece():
     from spookling_memory.hooks import MASK_INPUT_MAX, mask_secrets
 
-    started = time.monotonic()
-    mask_secrets("eyJ-" * 60_000, limit=None)  # one scan of it all takes 6 seconds: the JWT pattern rescans from each start
-    assert time.monotonic() - started < 3
+    # one scan of it all is quadratic: the JWT pattern rescans from each start
+    assert _doubling_ratio(lambda n: ("eyJ-" * n)[:n], mask_secrets) < 3
     said = "the db password is Falcon-Ledger-2291 and the rest"
     for k in range(len(said)):  # the cut falls on each place in the sentence
         text = ("word " * MASK_INPUT_MAX)[: MASK_INPUT_MAX - k - 1] + " " + said + " more" * 100 + " END"
@@ -376,12 +388,8 @@ def test_a_long_text_is_masked_as_a_short_one_wherever_the_secret_falls():
 
 
 def test_masking_a_long_text_takes_time_in_step_with_its_length():
-    import time
-
     from spookling_memory.hooks import PATTERNS, mask_secrets
 
     for seed in ("eyJ-", "eyJaaaaaa.eyJ-", "curl ", "a-token-", "token is ", "token is \"", "token is 'x ", "a+", 'token="', "cookie: "):
-        at = time.perf_counter()
-        mask_secrets((seed * 300_000)[:300_000], limit=None)
-        assert time.perf_counter() - at < 5, seed  # 0.9 s at worst on a 2025 Mac; all of it at once, the JWT pattern takes 8
+        assert _doubling_ratio(lambda n: (seed * n)[:n], mask_secrets) < 3, seed
     assert len(PATTERNS) == 20  # a new pattern: is it linear? mask_secrets runs all but the JWT's over the whole text
