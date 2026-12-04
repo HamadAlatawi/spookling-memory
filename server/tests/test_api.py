@@ -345,24 +345,25 @@ def test_ingest_masks_a_long_turn_and_drops_none_of_it(open_store):
     assert "END-MARKER-77" in log and "Falcon-Ledger-2291" not in log
 
 
-def _doubling_ratio(text_of, mask) -> float:
-    """Time on twice the text over time on the text, best of two: about 2 when masking is linear, 4 when it is quadratic.
-    A ratio, not seconds, so a slow CI runner (macOS took 3.7 s where a Mac takes 0.9) cannot fail it."""
+def _growth(text_of, mask) -> float:
+    """Time on 4x the text over time on the text, best of three: about 4 when masking is linear, 16 when quadratic.
+    A ratio, not seconds, so a slow CI runner cannot fail it; 0 when the big run is too quick (under 50 ms) to time."""
     def best(n):
         times = []
-        for _ in range(2):
+        for _ in range(3):
             at = time.perf_counter()
             mask(text_of(n), limit=None)
             times.append(time.perf_counter() - at)
         return min(times)
-    return best(100_000) / max(best(50_000), 1e-3)
+    big = best(200_000)
+    return 0.0 if big < 0.05 else big / max(best(50_000), 1e-3)
 
 
 def test_masking_all_of_a_long_turn_is_linear_and_catches_a_secret_cut_by_a_piece():
     from spookling_memory.hooks import MASK_INPUT_MAX, mask_secrets
 
-    # one scan of it all is quadratic: the JWT pattern rescans from each start
-    assert _doubling_ratio(lambda n: ("eyJ-" * n)[:n], mask_secrets) < 3
+    # one scan of it all is quadratic (16): the JWT pattern rescans from each start
+    assert _growth(lambda n: ("eyJ-" * n)[:n], mask_secrets) < 8
     said = "the db password is Falcon-Ledger-2291 and the rest"
     for k in range(len(said)):  # the cut falls on each place in the sentence
         text = ("word " * MASK_INPUT_MAX)[: MASK_INPUT_MAX - k - 1] + " " + said + " more" * 100 + " END"
@@ -391,5 +392,5 @@ def test_masking_a_long_text_takes_time_in_step_with_its_length():
     from spookling_memory.hooks import PATTERNS, mask_secrets
 
     for seed in ("eyJ-", "eyJaaaaaa.eyJ-", "curl ", "a-token-", "token is ", "token is \"", "token is 'x ", "a+", 'token="', "cookie: "):
-        assert _doubling_ratio(lambda n: (seed * n)[:n], mask_secrets) < 3, seed
+        assert _growth(lambda n: (seed * n)[:n], mask_secrets) < 8, seed
     assert len(PATTERNS) == 20  # a new pattern: is it linear? mask_secrets runs all but the JWT's over the whole text
