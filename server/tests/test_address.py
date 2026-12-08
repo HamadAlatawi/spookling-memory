@@ -35,6 +35,8 @@ def test_the_file_says_where_and_who(home, tmp_path):
     assert dest.parent == home / ".spookling" / "servers"
     assert json.loads(dest.read_text(encoding="utf-8")) == info == address.read(folder)
     assert info["v"] == 1 and info["port"] == 7447 and info["pid"] == os.getpid()
+    assert info["model_ingest"] is False and address.write(folder, 7447, model_ingest=True)["model_ingest"] is True
+    info = address.write(folder, 7447)
     assert len(bytes.fromhex(info["secret"])) == 32
     assert abs(info["started"] - time.time()) < 5
     assert os.path.samefile(info["folder"], folder)

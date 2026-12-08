@@ -20,6 +20,9 @@ def main(argv: list[str] | None = None) -> None:
             s.add_argument("--require-signed", action="store_true",
                            help="take only requests that carry this server's stamp, each one once: Spookling's hooks "
                                 "and tools stamp theirs, plain curl gets 401 (default: off)")
+            s.add_argument("--model-ingest", action="store_true",
+                           help="offer the memory_ingest MCP tool, so the model can write turns into the log itself "
+                                "(default: off; the hooks record the conversation without it)")
             s.add_argument("--model", help="tagger for tagging and the slow path: an OpenRouter model id, or codex for "
                                            "your Codex subscription (default: the adapter's, Haiku 4.5)")
             s.add_argument("--decider", help="decision model for every gate (typesafe/jev-1.14 on OpenRouter): typed "
@@ -32,7 +35,8 @@ def main(argv: list[str] | None = None) -> None:
         from .api import serve as run
         from .subscription import adapter
 
-        run(a.folder, a.port, require_signed=a.require_signed, **adapter(a.model, a.decider, a.decide_threshold))
+        run(a.folder, a.port, require_signed=a.require_signed, model_ingest=a.model_ingest,
+            **adapter(a.model, a.decider, a.decide_threshold))
     elif a.cmd == "mcp":
         from .mcp import main as run
 

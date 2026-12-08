@@ -257,4 +257,6 @@ def test_the_serve_flag_reaches_the_server(monkeypatch):
     monkeypatch.setattr(api, "serve", lambda folder, port, **kw: calls.append(kw))
     spookling_memory.main(["serve", "--folder", "x"])
     spookling_memory.main(["serve", "--folder", "x", "--require-signed"])
-    assert calls == [{"require_signed": False}, {"require_signed": True}]
+    spookling_memory.main(["serve", "--folder", "x", "--model-ingest"])
+    off = {"require_signed": False, "model_ingest": False}
+    assert calls == [off, off | {"require_signed": True}, off | {"model_ingest": True}]

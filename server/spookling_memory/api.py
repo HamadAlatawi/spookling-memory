@@ -14,7 +14,7 @@ from pydantic_core import PydanticSerializationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import address, hooks
+from . import address, agents, hooks
 from .signing import Stamps
 from .portability import read_archive
 from .store import Busy, Store
@@ -25,7 +25,7 @@ WAIT = 10  # seconds before a 503: under the hooks' 15 s, so they hear back
 
 
 class TurnIn(BaseModel):
-    role: Literal["user", "assistant"]
+    role: Literal[agents.ROLES]
     content: str
 
 
@@ -33,7 +33,7 @@ class SessionIn(BaseModel):
     id: str
     ts: str | None = None
     turns: list[TurnIn]
-    agent: str = "user"
+    agent: str = agents.USER
     tail: bool = False  # turns is the whole conversation so far
 
 
@@ -56,7 +56,10 @@ class NoteIn(BaseModel):
     note: str = ""
 
 
-def create_app(store: Store, secret: str | None = None, require_signed: bool = False, watch=None) -> FastAPI:
+def create_app(store: Store, secret: str | None = None, require_signed: bool = False, watch=None,
+               model_ingest: bool = False) -> FastAPI:
+    """`model_ingest` (serve --model-ingest): turns written by the memory_ingest MCP tool are taken. Off, they are
+    refused here too, whatever the MCP process believes."""
     if require_signed and not secret:
         raise ValueError("require_signed needs the server's secret: there is nothing to check a stamp against")
     app = FastAPI(title="Spookling Memory", version="0.2.8")
@@ -81,6 +84,8 @@ def create_app(store: Store, secret: str | None = None, require_signed: bool = F
 
     @app.post("/v1/ingest")
     def ingest(s: SessionIn) -> dict:
+        if s.agent == agents.MCP and not model_ingest:
+            raise HTTPException(403, "this server takes no turns written by the model: it was started without --model-ingest")
         # masked only: a turn written over MCP is otherwise stored as sent, so no limit, which would drop the end of a long one
         turns = [t.model_dump() | {"content": hooks.mask_secrets(t.content, limit=None)} for t in s.turns]
         out = {"logged": store.ingest(s.id, turns, s.ts, s.agent, s.tail)}
@@ -126,7 +131,8 @@ def create_app(store: Store, secret: str | None = None, require_signed: bool = F
 
     @app.get("/v1/stats")
     def stats() -> dict:
-        return store.stats() | {"require_signed": require_signed, "address_alerts": watch.report() if watch else []}
+        return store.stats() | {"require_signed": require_signed, "model_ingest": model_ingest,
+                                "address_alerts": watch.report() if watch else []}
 
     said: set[str] = set()
 
@@ -170,10 +176,12 @@ def quietly(store, event: str, payload: dict) -> None:
         hooks.LOG.warning("hook %s: the turns were not logged this time (%s: %s)", event, type(e).__name__, e)
 
 
-def serve(folder: str, port: int = PORT, require_signed: bool = False, watch_s: float = address.PERIOD_S, **adapter) -> None:
+def serve(folder: str, port: int = PORT, require_signed: bool = False, model_ingest: bool = False,
+          watch_s: float = address.PERIOD_S, **adapter) -> None:
     """Listens at once; the folder opens in the background, 503 until then. `port`, or a free one when it is taken:
     callers find the server through its address file, not by the port. `require_signed`: only requests that carry
-    this server's stamp are taken (see signing.py); off, any program on this machine may call. `watch_s`: how often
+    this server's stamp are taken (see signing.py); off, any program on this machine may call. `model_ingest`: the
+    memory_ingest MCP tool is offered and its turns are taken; off, the model has no write tool. `watch_s`: how often
     the server looks at its own address file (address.Watch)."""
     import uvicorn
 
@@ -187,9 +195,9 @@ def serve(folder: str, port: int = PORT, require_signed: bool = False, watch_s: 
     if listening != port:
         hooks.LOG.warning("port %d is held by another program: listening on %d instead", port, listening)
     before = address.load(address.path(folder))
-    here = address.write(folder, listening)
+    here = address.write(folder, listening, model_ingest)
     watch, stop = address.Watch(folder, here, before, hooks.LOG), threading.Event()
-    app = create_app(store, here["secret"], require_signed, watch)
+    app = create_app(store, here["secret"], require_signed, watch, model_ingest)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -203,6 +211,8 @@ def serve(folder: str, port: int = PORT, require_signed: bool = False, watch_s: 
     server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=listening))
     if require_signed:  # after uvicorn set up logging: an info line before that is dropped
         hooks.LOG.info("stamped requests only (--require-signed): a request without this server's stamp gets 401")
+    if model_ingest:
+        hooks.LOG.info("the model may write turns (--model-ingest): the memory_ingest MCP tool is offered")
 
     def opened():
         store.ready.wait()

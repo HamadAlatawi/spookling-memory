@@ -437,13 +437,31 @@ function keysFile(text, keys) {
 }
 const envValue = (text, k) => text.match(new RegExp(`^${k}=(.+)$`, 'm'))?.[1]?.trim();
 
+/** The switches `serve` reads once, when it starts, each off by default. init takes one as `flag` (on) or its --no- form
+ *  (off) and keeps it (see switchChoice). opt: init's option and the install.json field; stat: the /v1/stats field; ctx: where a
+ *  run keeps its answer; short: how status and init name it when on; does: what a running server does with it on, then off;
+ *  stops: why a run stops when the running server lacks it, then when it still has it. */
+export const SWITCHES = [
+  { flag: '--require-signed', opt: 'requireSigned', stat: 'require_signed', ctx: 'signed', short: 'stamped requests only',
+    does: ['takes stamped requests only', 'also takes requests without a stamp'],
+    stops: ['the running server does not require stamps yet', 'the running server still requires stamps'] },
+  { flag: '--model-ingest', opt: 'modelIngest', stat: 'model_ingest', ctx: 'ingest', short: 'the model may write turns',
+    does: ['offers the memory_ingest tool, so the model may write turns', 'does not offer the memory_ingest tool'],
+    stops: ['the running server does not offer memory_ingest yet', 'the running server still offers memory_ingest'],
+    // said each time init or update leaves a server running with the switch on: the user's yes is then the only check
+    heed: 'memory_ingest asks you before each write. Read the lines before you say yes: an approved line stays for good and counts as your own words.' },
+];
+/** The flag that turns `flag` off: --x → --no-x. */
+export const noFlag = (flag) => flag.replace('--', '--no-');
+const eachSwitch = (value) => Object.fromEntries(SWITCHES.map((w) => [w.opt, value(w)]));
+
 /** What init and update run `uv` with to start the server. Every choice the wizard keeps has to be here, or a
- *  restart drops it: `signed` is `serve --require-signed` (see signedChoice). */
+ *  restart drops it: the SWITCHES included. */
 export function serveArgs(ctx, serverDir = SERVER_DIR, port = PORT) {
   const args = ['run', '--project', serverDir, 'spookling-memory', 'serve', '--folder', '.memory', '--port', String(port)];
   if (ctx.model) args.push('--model', ctx.model);
   if (ctx.decider) args.push('--decider', ctx.decider);
-  if (ctx.signed) args.push('--require-signed');
+  for (const w of SWITCHES) if (ctx[w.ctx]) args.push(w.flag);
   return args;
 }
 
@@ -504,11 +522,11 @@ function readInstalls(home = homedir()) {
 }
 const installKey = (i) => `${i.harness}|${i.scope}|${i.scope === 'project' ? resolve(i.project || '') : ''}`;
 
-/** Should the server take stamped requests only (serve --require-signed)? `asked`: init's flag this run (true, false,
- *  or undefined when neither was given). Without a flag it is on when the last init recorded it (`saved`) or the
- *  answering server already runs that way (`live`): a restart never turns it off by forgetting, only
- *  `init --no-require-signed` does. */
-export const signedChoice = ({ asked, saved, live } = {}) => (asked !== undefined ? !!asked : !!(saved || live));
+/** Is one of the SWITCHES on for the server this run starts? `asked`: init's flag this run (true, false, or undefined
+ *  when neither was given). Without a flag it is on when the last init recorded it (`saved`) or the answering server
+ *  already runs that way (`live`): a restart never changes it by forgetting, only the flag's --no- form turns it off, and
+ *  only a person turns it on (with init's flag, or by starting the server with it). */
+export const switchChoice = ({ asked, saved, live } = {}) => (asked !== undefined ? !!asked : !!(saved || live));
 
 // after every successful init: what was chosen, so `update` can ask nothing. Never fails the init.
 function recordInstall(ctx) {
@@ -520,7 +538,7 @@ function recordInstall(ctx) {
       mode: ctx.mode === 'cloud' ? 'cloud' : 'keys',
       tagger: Math.max(0, TAGGERS.findIndex((t) => t.model === ctx.model)),
       start: ctx.mode === 'cloud' ? false : !!(ctx.pid || ctx.reused || ctx.serverUp),
-      requireSigned: ctx.mode === 'cloud' ? false : !!ctx.signed,
+      ...eachSwitch((w) => (ctx.mode === 'cloud' ? false : !!ctx[w.ctx])),
     };
     const rest = readInstalls(home).filter((i) => installKey(i) !== installKey(entry));
     writeFileSecure(installsPath(home), JSON.stringify({ version: VERSION, updatedAt: new Date().toISOString(), installs: [...rest, entry] }, null, 2) + '\n');
@@ -634,7 +652,7 @@ export async function detectInstall({ project = process.cwd(), home = homedir(),
       harness, scope, project: dir, tagger, mode: s?.mode === 'cloud' ? 'cloud' : 'keys',
       ghost: harness === 'claude' ? (s?.ghost ?? w.ghost) : null,
       start: s?.start ?? (!!live || !!readPid(dir)),
-      requireSigned: !!(s?.requireSigned || live?.require_signed),
+      ...eachSwitch((w) => !!(s?.[w.opt] || live?.[w.stat])),
     });
     return true;
   };
@@ -695,7 +713,7 @@ export async function initUpdate({ project = process.cwd(), home = homedir(), pr
   let code = 0;
   for (const t of targets) {
     out(`\n   ${paint(C.GHOST, `${t.harness === 'claude' ? 'Claude Code' : 'Codex'}, ${t.scope} scope`)}${t.scope === 'project' ? paint(C.GREY, `  ${t.project}`) : ''}\n`);
-    Object.assign(shared, { harness: t.harness, tagger: t.tagger, mode: t.mode, ghost: t.ghost !== false, start: t.start, requireSigned: t.requireSigned });
+    Object.assign(shared, { harness: t.harness, tagger: t.tagger, mode: t.mode, ghost: t.ghost !== false, start: t.start, ...eachSwitch((w) => t[w.opt]) });
     const ctx = { ...newCtx(t.project, t.scope), ghost: true, auto: shared, run, ...(cloud && { cloud }) };
     const st = { live: false, close() {} };
     code = Math.max(code, await steps(ctx, { anim: false, st }));
@@ -715,10 +733,10 @@ export async function initUpdate({ project = process.cwd(), home = homedir(), pr
   return code;
 }
 
-export async function init({ anim = true, project = process.cwd(), scope = 'project', dry = false, fast = false, ghost = true, allowShare, requireSigned, mode, home, login } = {}) {
+export async function init({ anim = true, project = process.cwd(), scope = 'project', dry = false, fast = false, ghost = true, allowShare, requireSigned, modelIngest, mode, home, login } = {}) {
   const label = dry ? DEMO_LABEL : '';
   await play({ anim: anim && !fast, keep: fits(anim), label });
-  const ctx = { ...newCtx(project, scope), ghost, allowShare, ...(requireSigned !== undefined && { requireSigned }), ...(mode && { mode }), ...(home && { home }), ...(login && { login }) };
+  const ctx = { ...newCtx(project, scope), ghost, allowShare, ...(requireSigned !== undefined && { requireSigned }), ...(modelIngest !== undefined && { modelIngest }), ...(mode && { mode }), ...(home && { home }), ...(login && { login }) };
   const demo = dry ? demoInput(fast) : null;
   const st = stage({ anim, label, hold: fast ? 0 : 1200 });
   Object.assign(ctx, { dry, say: st.say, beat: demo?.beat ?? ctx.beat });
@@ -874,7 +892,7 @@ async function stepServer(ctx) {
     info('No uv sync from Windows: it would build a Windows .venv over the one WSL uses.');
     info('Windows sessions find that server through its address file in the WSL home:');
     await recordWslHome(ctx);
-    if (ctx.requireSigned !== undefined) info('--require-signed is for the init that starts the server: give it to init inside WSL.');
+    for (const w of SWITCHES) if (ctx[w.opt] !== undefined) info(`${w.flag} is for the init that starts the server: give it to init inside WSL.`);
     ctx.skipped.push('the server install (it runs in WSL)');
   } else if (!existsSync(join(ROOT, 'server', 'pyproject.toml'))) {
     warn(`No memory server found at ${join(ROOT, 'server')}.`);
@@ -904,25 +922,29 @@ async function stepServer(ctx) {
       const before = ctx.problems.length;
       if (!ctx.auto && !ctx.dry && !up && ctx.mode !== 'cloud') await stopOldServers(ctx);
       const stuck = ctx.problems.length > before;
-      // stamped requests only? This run's flag, else what the last init recorded or the answering server does (the demo reads no record)
-      const recorded = ctx.auto ? ctx.auto.requireSigned
-        : !ctx.dry && readInstalls(homeOf(ctx)).find((i) => installKey(i) === installKey({ harness: ctx.harness, scope: ctx.scope, project: ctx.project }))?.requireSigned;
-      ctx.signed = ctx.mode !== 'cloud' && signedChoice({ asked: ctx.requireSigned, saved: recorded, live: up?.require_signed });
-      if (ctx.requireSigned && ctx.mode === 'cloud') info('--require-signed does nothing in cloud mode: no local memory server is started.');
+      // each switch: this run's flag, else what the last init recorded or the answering server does (the demo reads no record)
+      const recorded = ctx.auto || (!ctx.dry && readInstalls(homeOf(ctx)).find((i) => installKey(i) === installKey({ harness: ctx.harness, scope: ctx.scope, project: ctx.project }))) || {};
+      for (const w of SWITCHES) {
+        ctx[w.ctx] = ctx.mode !== 'cloud' && switchChoice({ asked: ctx[w.opt], saved: recorded[w.opt], live: up?.[w.stat] });
+        if (ctx[w.opt] && ctx.mode === 'cloud') info(`${w.flag} does nothing in cloud mode: no local memory server is started.`);
+      }
+      const differs = up && SWITCHES.find((w) => !!up[w.stat] !== ctx[w.ctx]);
+      const on = SWITCHES.filter((w) => ctx[w.ctx]).map((w) => w.short).join(', ');
+      const heed = () => { for (const w of SWITCHES) if (ctx[w.ctx] && w.heed) warn(w.heed); };
       if (ctx.mode === 'cloud') info('Cloud mode: no local memory server is started. The MCP tools and hooks ask Spookling, and say nothing if it is down.');
       else if (up?.tagger && up.tagger.model !== ctx.model) {
         const p = readPid(ctx.project);
         warn(`a server already answers on 127.0.0.1:${portOf(at.folder, at.home)}, tagging with ${taggerText(up.tagger)}.`);
         info(`Stop it${p?.alive ? ` (pid ${p.pid})` : ''}, then run init again to switch the tagger.`);
         await fail(ctx, 'the running server has another tagger');
-      } else if (up && !!up.require_signed !== ctx.signed) {
+      } else if (differs) {
         // the setting is read once, when the server starts: a running one keeps the one it has
-        const p = readPid(ctx.project);
-        warn(`a server already answers on 127.0.0.1:${portOf(at.folder, at.home)}, and it ${up.require_signed ? 'takes stamped requests only' : 'also takes requests without a stamp'}.`);
-        info(`Stop it${p?.alive ? ` (pid ${p.pid})` : ''}, then run ${ctx.auto ? 'spookling update' : `init ${ctx.signed ? '--require-signed' : '--no-require-signed'}`} again: the setting is applied when the server starts.`);
-        await fail(ctx, ctx.signed ? 'the running server does not require stamps yet' : 'the running server still requires stamps');
+        const p = readPid(ctx.project), want = ctx[differs.ctx];
+        warn(`a server already answers on 127.0.0.1:${portOf(at.folder, at.home)}, and it ${differs.does[want ? 1 : 0]}.`);
+        info(`Stop it${p?.alive ? ` (pid ${p.pid})` : ''}, then run ${ctx.auto ? 'spookling update' : `init ${want ? differs.flag : noFlag(differs.flag)}`} again: the setting is applied when the server starts.`);
+        await fail(ctx, differs.stops[want ? 0 : 1]);
       } else if (ctx.mode === 'cloud') { /* said above */ }
-      else if (up) { ctx.reused = true; ok(`a server already answers on 127.0.0.1:${portOf(at.folder, at.home)}${ctx.signed ? ' (stamped requests only)' : ''}`); }
+      else if (up) { ctx.reused = true; ok(`a server already answers on 127.0.0.1:${portOf(at.folder, at.home)}${on && ` (${on})`}`); heed(); }
       else if (stuck) { /* stopOldServers said which server, and what to do */ }
       else if (ctx.replacing || await yes(ctx, '   Start it in the background? (pid in .memory/server.pid, log in .memory/server.log)', true, ctx.auto?.start)) {
         if (ctx.dry) {
@@ -931,7 +953,8 @@ async function stepServer(ctx) {
         } else {
           ctx.pid = startServer(ctx);
           if (ctx.pid) {
-            ok(`started, pid ${ctx.pid}${ctx.signed ? ', stamped requests only' : ''}`);
+            ok(`started, pid ${ctx.pid}${on && `, ${on}`}`);
+            heed();
             ctx.written.push(['memory server', `127.0.0.1:${PORT}, pid ${ctx.pid}`]);
           } else { warn('could not start uv'); await fail(ctx, 'server did not start'); }
         }
@@ -1303,7 +1326,7 @@ export async function status(project = process.cwd(), get = stats, home = homedi
     line('mode', c.token ? `cloud, logged in as ${c.user?.email || c.user?.name || c.user?.id || 'saved login'}, org ${c.defaultOrgName || 'none chosen (spookling login picks one)'}`
       : 'cloud, not logged in (run spookling login)', !!c.token);
   }
-  line('server', s ? `up on 127.0.0.1:${portOf(at.folder, home)}${p?.alive ? `, pid ${p.pid}` : ''}${s.require_signed ? ', stamped requests only' : ''}`
+  line('server', s ? `up on 127.0.0.1:${portOf(at.folder, home)}${p?.alive ? `, pid ${p.pid}` : ''}${SWITCHES.filter((w) => s[w.stat]).map((w) => `, ${w.short}`).join('')}`
     : cloudOn ? 'not running (cloud mode does not need it)'
       : `down${p && !p.alive ? ` (stale .memory/server.pid: pid ${p.pid} is not running)` : ''}`, !!s || cloudOn);
   // what the server found when it looked at its own address file (server/spookling_memory/address.py, Watch)

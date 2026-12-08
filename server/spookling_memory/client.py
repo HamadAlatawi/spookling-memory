@@ -38,11 +38,16 @@ def folder_of(env=os.environ) -> Path | None:
     return Path(env["SPOOKLING_MEMORY_FOLDER"]) if env.get("SPOOKLING_MEMORY_FOLDER") else None
 
 
+def where(folder=None, env=os.environ) -> dict | None:
+    """The address file of the live server this process means (address.find), or None. Read from disk: nothing is sent."""
+    return address.find(folder if folder is not None else folder_of(env))
+
+
 def request(method: str, route: str, body: bytes = b"", ctype: str = "application/json", folder=None, env=os.environ,
             reply_s: float = REPLY_S) -> tuple[int, bytes, str]:
     """(status, body, pulse header) of a reply that carries the server's stamp; NoServer otherwise. Always to
     127.0.0.1, on the port the address file names."""
-    info = address.find(folder if folder is not None else folder_of(env))
+    info = where(folder, env)
     if not info:
         raise NoServer("no-server")
     nonce, at = secrets.token_hex(16), str(int(time.time()))

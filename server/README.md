@@ -13,6 +13,7 @@ uv run spookling-memory serve --folder .memory          # 127.0.0.1 only; port 7
 uv run spookling-memory serve --folder .memory --port 8800 --model anthropic/claude-haiku-4.5
 uv run spookling-memory serve --folder .memory --model codex       # tag through your Codex subscription
 uv run spookling-memory serve --folder .memory --require-signed    # answer only requests that carry this server's stamp
+uv run spookling-memory serve --folder .memory --model-ingest      # offer the memory_ingest MCP tool: the model may write turns, each call after the user's yes
 uv run spookling-memory mcp                             # stdio MCP; finds serve through its address file
 uv run spookling-memory export --folder .memory memory.spookling   # server stopped
 uv run spookling-memory import --folder .memory memory.spookling   # into an empty folder
@@ -72,7 +73,7 @@ read any more.
 the memory folder's real path:
 
 ```json
-{"v": 1, "port": 7447, "pid": 4242, "secret": "<64 hex>", "started": 1796000000.0, "folder": "/home/you/proj/.memory", "seen": 1796000060.0}
+{"v": 1, "port": 7447, "pid": 4242, "secret": "<64 hex>", "started": 1796000000.0, "folder": "/home/you/proj/.memory", "model_ingest": false, "seen": 1796000060.0}
 ```
 
 It is written whole (a temp file, then a rename), mode `0600` in a `0700` folder, with a new secret at every start, and
@@ -119,14 +120,14 @@ address file names.
 
 | method and path | body | answer |
 |---|---|---|
-| `POST /v1/ingest` | `{id, ts?, turns: [{role, content}], agent?, tail?}` | `{logged}`: new turns. `tail: true` means `turns` is the whole conversation so far; only the unlogged end is logged, as `<id>#<n>` stamped now |
+| `POST /v1/ingest` | `{id, ts?, turns: [{role, content}], agent?, tail?}` | `{logged}`: new turns. `tail: true` means `turns` is the whole conversation so far; only the unlogged end is logged, as `<id>#<n>` stamped now. `agent` says who wrote the lines (default `user`); `agent: "mcp"`, which the `memory_ingest` tool sends, is 403 unless the server runs with `--model-ingest` |
 | `POST /v1/retrieve` | `{question, ts?}` | `{context, digest, strong}` |
 | `POST /v1/compact` | `{session_id}` | `{block, kept}`: the `<invariant>` survivor block, and how many items were kept |
 | `POST /v1/reset` | `{note?}` | the reset ruling |
 | `POST /v1/reset/undo` | `{}` | the undo ruling |
 | `GET /v1/export` | | the archive (`application/gzip`) |
 | `POST /v1/import` | the archive, `application/octet-stream` | `{events, judgements}`; the memory must be empty |
-| `GET /v1/stats` | | store counts, `reset`, `before_reset`, `tagger` (`{model, via}`, via `openrouter`, `anthropic` or `codex`), `require_signed`, `address_alerts` (`[{at, what}]`, what the server found when it looked at its address file) |
+| `GET /v1/stats` | | store counts, `reset`, `before_reset`, `tagger` (`{model, via}`, via `openrouter`, `anthropic` or `codex`), `require_signed`, `model_ingest`, `address_alerts` (`[{at, what}]`, what the server found when it looked at its address file) |
 | `POST /v1/hook/{user-prompt-submit,pre-compact,stop}` | the host hook's stdin JSON (`harness: "codex"` for Codex) | what the hook prints |
 
 `ts` is ISO 8601, default now. A refused change (a reset that predates the log, an import into a memory that is not
@@ -135,8 +136,9 @@ empty, nothing to undo, a bad timestamp) is 409 with the reason; a store still o
 reason (logged once per kind). Every POST must be `application/json` (or
 `application/octet-stream` for import) and the Host must be 127.0.0.1 or localhost; with no CORS configured, a web page
 cannot drive the server. A wrong stamp, or with `--require-signed` a missing, late or repeated one, is 401 with the
-reason. The MCP tools are `memory_retrieve`, `memory_ingest`, `memory_compact`, `memory_reset`
-(`undo: true` reverses), `memory_export`, `memory_import`, `memory_stats`, plus the team tools (`team_sessions`,
+reason. The MCP tools are `memory_retrieve`, `memory_compact`, `memory_reset`
+(`undo: true` reverses), `memory_export`, `memory_import`, `memory_stats`, `memory_ingest` only while the server runs
+with `--model-ingest` (below), plus the team tools (`team_sessions`,
 `team_session`, `team_orgs`, `memory_share`, `memory_share_status`, `memory_autoshare`, `memory_delete`) and the project
 rules tools, which call the node CLI (`cli/src/team-invoke.js`) so the login token never enters this process:
 `project_rules(org="")` lists the current folder's project rules (read-only). `project_rule_set(text, replaces_rule_id="", org="")`
@@ -146,6 +148,22 @@ typing it is the confirmation) and `command` (`spookling rules set|remove ...`, 
 the node bridge has no `rules-set` or `rules-remove`. The server instructions tell the model that it never changes a rule, never
 runs the line or the command itself, never claims the user agreed, and raises a conflict with a rule before writing code.
 The rules themselves reach the model from the cloud engine (hooks, cloud mode only): at session start and on any prompt after a rule changed. This server holds none of them and keeps no copy.
+
+**`--model-ingest`** (off by default) decides whether the model may write turns. There are two checks, and both read
+the server's own setting, fixed when it starts:
+
+- **The tool.** The MCP process reads the server's address file each time tools are listed or called, and offers
+  `memory_ingest` only when the file says `model_ingest: true`. Otherwise the tool is not listed and a call to it is
+  an unknown tool. No server means no tool. A client that lists tools once keeps its list until a new session.
+- **The server.** `/v1/ingest` answers 403 to `agent: "mcp"` unless it was started with the flag, so an address file
+  edited to claim the switch gains nothing.
+
+With the switch on, each call asks the user in a dialog (MCP elicitation) that shows the session id, the date and every
+line whole, each as a quoted string so a line cannot pose as the next one or as the question. Only a ticked yes writes;
+the lines are logged with `agent: "mcp"`. A decline, a cancel or an unticked box writes nothing and tells the model not
+to ask again. A client that cannot show the dialog writes nothing and no command is handed over. One call holds at most
+20 turns and 4,000 characters in all (`mcp.py`, `INGEST_LINES`, `INGEST_CHARS`); more is refused, never cut. Secrets
+are masked on `/v1/ingest` as they are in turns from the hooks; code and long lines are kept, which the hooks drop or cut.
 
 ## Hooks
 
@@ -231,6 +249,11 @@ before and after.
   then taken by other programs while the machine stays on, hook payloads reach the program on that port until the
   server starts again (its replies are rejected). A clean stop removes the file and a reboot makes it stale.
 - Without `--require-signed`, any local program can call every endpoint (export, reset, ingest) without a stamp.
+- `--model-ingest` guards the `memory_ingest` tool, not the endpoint: a caller of `/v1/ingest` that names no writer, or
+  another one, is taken as before. `agent` is a label a caller gives itself, and nothing that builds facts or rules
+  reads it.
+- With `--model-ingest`, the user's yes in the dialog is the only check. An approved line stays in the log, and one
+  marked `user` is treated as the user's own words. Text the model read elsewhere can still make it ask.
 - The `.sh` prompt hook prints the server's body as it is and does not show the `alert` from the pulse header.
 - On Windows, fast startup does not reset the uptime the "since the last boot" check reads, so after a shutdown with
   fast startup only the pid check tells a left-behind file from a live one.

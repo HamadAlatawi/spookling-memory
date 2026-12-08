@@ -173,6 +173,10 @@ test('status says when the server takes stamped requests only, and what it found
   line = await run({ require_signed: true, address_alerts: [{ at: '2026-12-07T10:02:00Z', what: 'its address file was removed' }] });
   assert.match(line('server')[0], /^✓ server +up on 127\.0\.0\.1:\d+.*, stamped requests only$/);
   assert.deepEqual(line('address'), ['! address  2026-12-07T10:02:00Z: its address file was removed. The server put its own file back; details in .memory/server.log']);
+  line = await run({ require_signed: false, model_ingest: true });
+  assert.match(line('server')[0], /^✓ server +up on 127\.0\.0\.1:\d+.*, the model may write turns$/);
+  line = await run({ require_signed: true, model_ingest: true });
+  assert.match(line('server')[0], /, stamped requests only, the model may write turns$/);
 });
 
 test('status shows a failing model key, and says the turns are still saved', async () => {

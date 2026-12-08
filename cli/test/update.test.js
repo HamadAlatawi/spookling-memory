@@ -10,7 +10,7 @@ import { compareVersions, cachedNotice, isSemver, latestVersion, updateAvailable
 import { update } from '../src/update.js';
 import { main } from '../src/main.js';
 import { whoami } from '../src/account.js';
-import { TAGGERS, VERSION, detectInstall, portListener, serveArgs, serverVersion, signedChoice, status, stopOldServers } from '../src/wizard.js';
+import { SWITCHES, TAGGERS, VERSION, detectInstall, portListener, serveArgs, serverVersion, status, stopOldServers, switchChoice } from '../src/wizard.js';
 import {
   addHooks, addMcp, addStatusLine, claudeDesktopConfigPath, codexHandlers, codexHooksPath, hookHandlers, mcpEntry, mcpPath, settingsPath,
 } from '../src/hooks.js';
@@ -355,37 +355,60 @@ test('detect: the running server\'s tagger and install.json win over guesses', a
   assert.deepEqual(d.elsewhere, [join(home, 'elsewhere')], 'known project installs are named, not touched');
 });
 
-// ---- serve --require-signed is a choice the wizard keeps: a restart by init or update must not drop it
+// ---- the server's switches (--require-signed, --model-ingest) are choices the wizard keeps: a restart by init or update must not drop one
 
-test('the server is started with every choice the wizard keeps, --require-signed included', () => {
+test('the wizard knows the two switches serve takes, by the names the server uses', () => {
+  assert.deepEqual(SWITCHES.map((w) => [w.flag, w.opt, w.stat]), [['--require-signed', 'requireSigned', 'require_signed'], ['--model-ingest', 'modelIngest', 'model_ingest']]);
+});
+
+test('the server is started with every choice the wizard keeps, its switches included', () => {
   const base = ['run', '--project', 'S', 'spookling-memory', 'serve', '--folder', '.memory', '--port', '7447'];
   assert.deepEqual(serveArgs({}, 'S', 7447), base);
   assert.deepEqual(serveArgs({ model: 'm', decider: 'd', signed: true }, 'S', 7447), [...base, '--model', 'm', '--decider', 'd', '--require-signed']);
-  assert.deepEqual(serveArgs({ signed: false }, 'S', 7447), base);
+  assert.deepEqual(serveArgs({ signed: false, ingest: false }, 'S', 7447), base);
+  assert.deepEqual(serveArgs({ ingest: true }, 'S', 7447), [...base, '--model-ingest']);
+  assert.deepEqual(serveArgs({ signed: true, ingest: true }, 'S', 7447), [...base, '--require-signed', '--model-ingest']);
 });
 
-test('stamped requests only: init\'s flag decides; without one it stays on once recorded or running, and is never forgotten', () => {
-  assert.equal(signedChoice({}), false, 'never chosen: off, as before');
-  assert.equal(signedChoice({ asked: true }), true);
-  assert.equal(signedChoice({ saved: true }), true, 'the last init recorded it: a plain init keeps it');
-  assert.equal(signedChoice({ live: true }), true, 'a server started by hand with the flag: taken over');
-  assert.equal(signedChoice({ saved: true, live: false }), true, 'the record wins over a server running without it');
-  assert.equal(signedChoice({ asked: false, saved: true, live: true }), false, 'only --no-require-signed turns it off');
-  assert.equal(signedChoice({ asked: true, saved: false, live: false }), true);
+test('a switch: init\'s flag decides; without one it stays on once recorded or running, and is never forgotten', () => {
+  assert.equal(switchChoice({}), false, 'never chosen: off, as before');
+  assert.equal(switchChoice({ asked: true }), true);
+  assert.equal(switchChoice({ saved: true }), true, 'the last init recorded it: a plain init keeps it');
+  assert.equal(switchChoice({ live: true }), true, 'a server started by hand with the flag: taken over');
+  assert.equal(switchChoice({ saved: true, live: false }), true, 'the record wins over a server running without it');
+  assert.equal(switchChoice({ asked: false, saved: true, live: true }), false, 'only the --no- flag turns it off');
+  assert.equal(switchChoice({ asked: true, saved: false, live: false }), true);
 });
 
-test('detect: update repeats --require-signed from install.json, or from the answering server', async () => {
-  const home = tmp(), project = tmp();
-  wireClaude(home, project, 'user', { ghost: true });
-  const signed = async (d) => (await atHome(home, () => detectInstall(d))).targets[0].requireSigned;
-  assert.equal(await signed({ project, home, probe: noServer }), false);
-  assert.equal(await signed({ project, home, probe: async () => ({ require_signed: true }) }), true, 'started by hand with the flag');
-  mkdirSync(join(home, '.spookling'), { recursive: true });
-  writeFileSync(join(home, '.spookling', 'install.json'), JSON.stringify({ installs: [
-    { harness: 'claude', scope: 'user', project: null, ghost: true, tagger: 0, start: true, requireSigned: true }] }));
-  assert.equal(await signed({ project, home, probe: noServer }), true);
-  assert.equal(await signed({ project, home, probe: async () => ({ require_signed: false }) }), true, 'a server running without it does not clear the record');
+test('init takes each switch as a flag: on, off with --no-, absent when neither is given, and never both', async () => {
+  const got = [], err = process.stderr.write;
+  const deps = { home: '/h', cwd: '/c', exit: () => {}, init: async (o) => { got.push(Object.fromEntries(SWITCHES.filter((w) => w.opt in o).map((w) => [w.opt, o[w.opt]]))); return 0; } };
+  const init = (...flags) => main(['node', 's', 'init', '--no-anim', ...flags], deps);
+  process.stderr.write = () => true;
+  try {
+    await init();
+    await init('--model-ingest');
+    await init('--no-model-ingest', '--require-signed');
+    assert.equal(await init('--model-ingest', '--no-model-ingest'), 2);
+    assert.equal(await init('--require-signed', '--no-require-signed'), 2);
+  } finally { process.stderr.write = err; }
+  assert.deepEqual(got, [{}, { modelIngest: true }, { requireSigned: true, modelIngest: false }]);
 });
+
+for (const w of SWITCHES) {
+  test(`detect: update repeats ${w.flag} from install.json, or from the answering server`, async () => {
+    const home = tmp(), project = tmp();
+    wireClaude(home, project, 'user', { ghost: true });
+    const kept = async (d) => (await atHome(home, () => detectInstall(d))).targets[0][w.opt];
+    assert.equal(await kept({ project, home, probe: noServer }), false);
+    assert.equal(await kept({ project, home, probe: async () => ({ [w.stat]: true }) }), true, 'started by hand with the flag');
+    mkdirSync(join(home, '.spookling'), { recursive: true });
+    writeFileSync(join(home, '.spookling', 'install.json'), JSON.stringify({ installs: [
+      { harness: 'claude', scope: 'user', project: null, ghost: true, tagger: 0, start: true, [w.opt]: true }] }));
+    assert.equal(await kept({ project, home, probe: noServer }), true);
+    assert.equal(await kept({ project, home, probe: async () => ({ [w.stat]: false }) }), true, 'a server running without it does not clear the record');
+  });
+}
 
 // ---- init --update end to end, with fakes on PATH and a temp HOME
 
@@ -482,31 +505,46 @@ test('init --update: saved choices beat detection (ghost off in install.json, gh
   assert.deepEqual(JSON.parse(readFileSync(join(r.home, '.spookling', 'install.json'), 'utf8')).installs[0].ghost, false);
 });
 
-test('init --update keeps --require-signed, takes it over from a running server, and says when the running one lacks it', skipWin, async () => {
-  const wire = (home, project) => wireClaude(home, project, 'user', { ghost: true });
-  const record = (signed) => () => [{ harness: 'claude', scope: 'user', project: null, ghost: true, tagger: 0, start: true, ...(signed && { requireSigned: true }) }];
-  const savedOf = (r) => JSON.parse(readFileSync(join(r.home, '.spookling', 'install.json'), 'utf8')).installs[0].requireSigned;
-
-  const kept = await runUpdate({ wire, install: record(true), stats: { require_signed: true } });
-  assert.equal(kept.status, 0, kept.stdout + kept.stderr);
-  assert.match(kept.stdout, /stamped requests only/);
-  assert.equal(savedOf(kept), true);
-
-  const taken = await runUpdate({ wire, install: record(false), stats: { require_signed: true } }); // started by hand with the flag
-  assert.equal(taken.status, 0, taken.stdout + taken.stderr);
-  assert.equal(savedOf(taken), true);
-
-  const lacking = await runUpdate({ wire, install: record(true) }); // recorded on, but the running server takes plain requests
-  assert.equal(lacking.status, 1, lacking.stdout + lacking.stderr);
-  assert.match(lacking.stdout, /also takes requests without a stamp/);
-  assert.match(lacking.stdout, /the running server does not require stamps yet/);
-  assert.equal(savedOf(lacking), true, 'the record is not cleared by a run that found a problem');
-
-  const plain = await runUpdate({ wire, install: record(false) });
-  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
-  assert.doesNotMatch(plain.stdout, /stamped requests only/);
-  assert.equal(savedOf(plain), false);
+test('the words init and status use for the switches', () => {
+  const [signed, ingest] = SWITCHES;
+  assert.deepEqual([signed.short, ...signed.does, ...signed.stops], ['stamped requests only', 'takes stamped requests only', 'also takes requests without a stamp',
+    'the running server does not require stamps yet', 'the running server still requires stamps']);
+  assert.match(ingest.short, /model may write turns/);
+  assert.match(ingest.does[0], /memory_ingest/);
+  assert.match(ingest.heed, /before each write.*Read the lines.*your own words/); // the one switch that widens what the model can do
+  assert.equal(signed.heed, undefined);
 });
+
+for (const w of SWITCHES) {
+  test(`init --update keeps ${w.flag}, takes it over from a running server, and says when the running one lacks it`, skipWin, async () => {
+    const wire = (home, project) => wireClaude(home, project, 'user', { ghost: true });
+    const record = (on) => () => [{ harness: 'claude', scope: 'user', project: null, ghost: true, tagger: 0, start: true, ...(on && { [w.opt]: true }) }];
+    const savedOf = (r) => JSON.parse(readFileSync(join(r.home, '.spookling', 'install.json'), 'utf8')).installs[0][w.opt];
+    const said = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+    const kept = await runUpdate({ wire, install: record(true), stats: { [w.stat]: true } });
+    assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+    assert.match(kept.stdout, said(w.short));
+    if (w.heed) assert.match(kept.stdout, said(w.heed));
+    assert.equal(savedOf(kept), true);
+
+    const taken = await runUpdate({ wire, install: record(false), stats: { [w.stat]: true } }); // started by hand with the flag
+    assert.equal(taken.status, 0, taken.stdout + taken.stderr);
+    assert.equal(savedOf(taken), true);
+
+    const lacking = await runUpdate({ wire, install: record(true) }); // recorded on, but the running server was started without it
+    assert.equal(lacking.status, 1, lacking.stdout + lacking.stderr);
+    assert.match(lacking.stdout, said(w.does[1]));
+    assert.match(lacking.stdout, said(w.stops[0]));
+    assert.equal(savedOf(lacking), true, 'the record is not cleared by a run that found a problem');
+
+    const plain = await runUpdate({ wire, install: record(false) });
+    assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+    assert.doesNotMatch(plain.stdout, said(w.short));
+    if (w.heed) assert.doesNotMatch(plain.stdout, said(w.heed));
+    assert.equal(savedOf(plain), false);
+  });
+}
 
 test('init --update with nothing wired says so and changes nothing', skipWin, async () => {
   const r = await runUpdate({ wire: () => {} });

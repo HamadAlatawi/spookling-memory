@@ -66,12 +66,18 @@ def bind(host: str, port: int) -> socket.socket:
     raise AssertionError("unreachable")
 
 
-def write(folder, port: int) -> dict:
-    """A new secret each start."""
+def write(folder, port: int, model_ingest: bool = False) -> dict:
+    """A new secret each start. `model_ingest`: this server was started with --model-ingest, which is how the MCP
+    process learns whether to offer its write tool without asking the server."""
     info = {"v": VERSION, "port": port, "pid": os.getpid(), "secret": secrets.token_hex(32),
-            "started": time.time(), "folder": real(folder)}
+            "started": time.time(), "folder": real(folder), "model_ingest": model_ingest}
     _put(path(folder), info)
     return info
+
+
+def model_ingest(info: dict | None) -> bool:
+    """Does this address file say its server was started with --model-ingest? No file: no."""
+    return bool(info and info.get("model_ingest") is True)
 
 
 def _put(dest: Path, info: dict) -> None:

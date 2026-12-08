@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { frames } from './cutscene.js';
-import { init, initUpdate, status, uninstall } from './wizard.js';
+import { SWITCHES, init, initUpdate, noFlag, status, uninstall } from './wizard.js';
 import { update } from './update.js';
 import { restore } from './restore.js';
 import { backfill } from './backfill.js';
@@ -74,6 +74,9 @@ const HELP = `Spookling Memory
   --require-signed  init: the local memory server takes only requests stamped with its secret (the hooks, the tools and
                     spookling api stamp theirs; plain curl gets 401). Kept by later init and update runs
   --no-require-signed  init: turn that off again
+  --model-ingest    init: the local memory server offers the memory_ingest MCP tool, so the model may write turns into
+                    the log itself (off by default: the hooks record the conversation). Kept by later init and update runs
+  --no-model-ingest  init: turn that off again
   --no-anim         skip the animation (also skipped when NO_COLOR is set or output is not a terminal)
   --fast            demo only: no pauses (any key also skips the current one)
   --frames N        demo only: print N frames from across the intro, one after another, and stop
@@ -125,6 +128,12 @@ function flag(args, name, need = 'needs a value') {
 }
 
 const usage = (text) => { throw new UsageError(text); };
+/** `--x` given: true; its `--no-x`: false; neither: undefined. Both is a usage error. */
+const onOff = (args, flag) => {
+  const no = noFlag(flag), on = args.includes(flag), off = args.includes(no);
+  if (on && off) usage(`use ${flag} or ${no}, not both`);
+  return on ? true : off ? false : undefined;
+};
 // the words of a command that are not flags or flag values
 const operands = (args, valued = ['org', 'limit']) => args.slice(1).filter((a, i, all) => !a.startsWith('--') && !valued.some((n) => all[i - 1] === `--${n}`));
 // commands that talk to the API with the saved login: a different SPOOKLING_API_URL is called out before they run
@@ -281,12 +290,10 @@ async function route(args, deps) {
   }
   switch (cmd) {
     case 'init': {
-      if (args.includes('--allow-share') && args.includes('--no-allow-share')) usage('use --allow-share or --no-allow-share, not both');
-      const allowShare = args.includes('--allow-share') ? true : args.includes('--no-allow-share') ? false : undefined;
-      if (args.includes('--require-signed') && args.includes('--no-require-signed')) usage('use --require-signed or --no-require-signed, not both');
-      // absent: as the last init left it (see signedChoice in wizard.js); update reads the same record
-      const signed = args.includes('--require-signed') ? { requireSigned: true } : args.includes('--no-require-signed') ? { requireSigned: false } : {};
-      return args.includes('--update') ? fns.initUpdate({ project: cwd, home, allowShare }) : fns.init({ anim, scope, project: folder, ghost, allowShare, ...signed, ...(args.includes('--cloud') && { mode: 'cloud' }), ...(args.includes('--keys') && { mode: 'keys' }) });
+      const allowShare = onOff(args, '--allow-share');
+      // a server switch that is absent stays as the last init left it (see switchChoice in wizard.js); update reads the same record
+      const switches = Object.fromEntries(SWITCHES.map((w) => [w.opt, onOff(args, w.flag)]).filter(([, v]) => v !== undefined));
+      return args.includes('--update') ? fns.initUpdate({ project: cwd, home, allowShare }) : fns.init({ anim, scope, project: folder, ghost, allowShare, ...switches, ...(args.includes('--cloud') && { mode: 'cloud' }), ...(args.includes('--keys') && { mode: 'keys' }) });
     }
     case 'demo': {
       const n = flag(args, 'frames', 'takes a number');

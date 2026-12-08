@@ -360,6 +360,21 @@ What this does not protect against, said plainly:
 - **Hiding the prompt.** A stamp proves who sent a request; it does not encrypt it.
 - **The `.sh` hooks** (macOS and Linux, not wired by `init`) find the server and check stamps the same way, but do not show the changed-file line.
 
+### What the assistant may write
+
+The hooks record what was said. The assistant gets no tool that writes into your memory, unless you turn one on.
+
+- **Off by default.** The MCP tool `memory_ingest` writes turns the assistant chose: any text, any date, and marked as said by you if it says so. Such a line is stored like your own words, so text the assistant was tricked into writing (by a file, a web page, a tool result) could become a fact about you or a standing rule in every later session. A normal install does not offer the tool, and the server refuses a turn written through it with a 403.
+- **`init --model-ingest`** turns it on. Then every call opens Spookling's own confirmation dialog, which shows the session, the date and each line whole. Only your ticked yes writes. A no, a closed dialog, or a client that cannot show the dialog writes nothing, and a call too long to read in one dialog is refused, not shortened. Later `init` and `update` runs keep the setting; `init --no-model-ingest` turns it off. While it is on, `spookling status` says `the model may write turns`.
+- **What it is for.** Things the hooks do not record, for example code, commands and error text (the hooks leave them out), or a note the assistant wants kept in the middle of a long task.
+
+What turning it on does not protect against:
+
+- **Your yes is the only check.** An approved line is in the log for good; a [reset](#reset-without-regret) hides everything before a point in time, it does not remove one line. A line marked "user" counts as your own words from then on. Read the lines, not only the question.
+- **Outside text can still make the assistant ask.** The dialog stops a write you did not agree to. It does not stop the request.
+- **Other programs.** The switch is about the assistant's tool. A program on your machine can still send turns to the server itself, unless the server runs with `--require-signed`.
+- **A session already open** keeps the tool list it started with in some clients. After changing the switch, start a new session.
+
 ### Advanced
 
 Most people never need these.
