@@ -50,7 +50,7 @@ DUMMY = {"changeme", "password", "example", "placeholder", "redacted", "dummy", 
 # and so is a secret's endpoint ("the token endpoint" is public, "the secret endpoint" is a webhook).
 METADATA = re.compile(r"^(?!secret[ \t]+endpoint)(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|(?:api|access)[ _-]?key|key|credentials?)(?:[ \t]+key)?[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation|endpoint|manager|hashing|algorithm|encryption|encoding|format)\b(?!.*\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)\b)", I)
 PROSE = re.compile(r"""\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+(?:"([^"\n]{6,})"|'([^'\n]{6,})'|`([^`\n]{6,})`|[`'"]?([^\s`'"]{6,}))""", I)
-JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
+JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,1000}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
 
 
 def _not_secret(value: str) -> bool:
