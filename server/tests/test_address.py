@@ -273,16 +273,16 @@ def test_a_closed_watch_leaves_a_newer_servers_file(home, tmp_path):
 def test_a_file_that_cannot_be_written_back_is_tried_again_at_the_next_look(home, tmp_path, monkeypatch):
     """On Windows a reader that holds the file open makes the replace fail: no finding, and the next look writes it."""
     w, info, log = watched(tmp_path)
-    real_put = address._put
+    real_put = address.put
 
     def held(dest, data):
         raise PermissionError("a reader holds it open")
 
-    monkeypatch.setattr(address, "_put", held)
+    monkeypatch.setattr(address, "put", held)
     w.check()
     assert w.report() == [] and "could not be written" in log.lines[0]
     assert address.read(tmp_path) == info
-    monkeypatch.setattr(address, "_put", real_put)
+    monkeypatch.setattr(address, "put", real_put)
     w.check()
     assert address.read(tmp_path)["seen"] and w.report() == []
 

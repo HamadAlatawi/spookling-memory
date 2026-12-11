@@ -31,8 +31,19 @@ PERIOD_S = 60  # how often a running server looks at its own address file, and c
 KEPT = 5  # how many findings about the file /v1/stats keeps
 
 
+def home() -> Path:
+    """Spookling's own folder in the user's home: address files, slips, the login."""
+    return Path.home() / ".spookling"
+
+
 def root() -> Path:
-    return Path.home() / ".spookling" / "servers"
+    return home() / "servers"
+
+
+def slip(folder) -> Path:
+    """Where a memory folder's slip is (integrity.Slip): outside the folder, so a folder replaced whole does not
+    bring its own. Unlike the address file it stays after a clean stop."""
+    return home() / "slips" / f"{ident(folder)}.json"
 
 
 def real(folder) -> str:
@@ -71,7 +82,7 @@ def write(folder, port: int, model_ingest: bool = False) -> dict:
     process learns whether to offer its write tool without asking the server."""
     info = {"v": VERSION, "port": port, "pid": os.getpid(), "secret": secrets.token_hex(32),
             "started": time.time(), "folder": real(folder), "model_ingest": model_ingest}
-    _put(path(folder), info)
+    put(path(folder), info)
     return info
 
 
@@ -80,8 +91,9 @@ def model_ingest(info: dict | None) -> bool:
     return bool(info and info.get("model_ingest") is True)
 
 
-def _put(dest: Path, info: dict) -> None:
-    """Whole or absent to a reader (temp file, then replace); 0600 in a 0700 folder."""
+def put(dest: Path, info: dict, sync: bool = True) -> None:
+    """Whole or absent to a reader (temp file, then replace); 0600 in a 0700 folder. sync=False: the temp file is not
+    flushed to disk first (a slip's "done": a torn one only means the end is not confirmed at the next start)."""
     for d in (dest.parent.parent, dest.parent):
         if not d.exists():
             d.mkdir(parents=True, mode=0o700)
@@ -91,8 +103,9 @@ def _put(dest: Path, info: dict) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(info, f)
-        f.flush()
-        os.fsync(f.fileno())
+        if sync:
+            f.flush()
+            os.fsync(f.fileno())
     try:
         os.replace(tmp, dest)
     except OSError:  # on Windows: a reader holds the file open just now
@@ -254,7 +267,7 @@ class Watch:
                 self._found(f"its address file was changed by another program ({', '.join(keys)})")
             info = {**self.info, "seen": self.clock()}
             try:
-                _put(dest, info)
+                put(dest, info)
             except OSError as e:  # a reader holds it open (Windows), or the folder cannot be written: the next look tries again
                 if self.log:
                     self.log.warning("the address file %s could not be written this time (%s)", dest, e)

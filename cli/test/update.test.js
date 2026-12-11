@@ -10,7 +10,7 @@ import { compareVersions, cachedNotice, isSemver, latestVersion, updateAvailable
 import { update } from '../src/update.js';
 import { main } from '../src/main.js';
 import { whoami } from '../src/account.js';
-import { SWITCHES, TAGGERS, VERSION, detectInstall, portListener, serveArgs, serverVersion, status, stopOldServers, switchChoice } from '../src/wizard.js';
+import { SWITCHES, TAGGERS, VERSION, detectInstall, noFlag, portListener, serveArgs, serverVersion, status, stopOldServers, switchChoice } from '../src/wizard.js';
 import {
   addHooks, addMcp, addStatusLine, claudeDesktopConfigPath, codexHandlers, codexHooksPath, hookHandlers, mcpEntry, mcpPath, settingsPath,
 } from '../src/hooks.js';
@@ -355,10 +355,16 @@ test('detect: the running server\'s tagger and install.json win over guesses', a
   assert.deepEqual(d.elsewhere, [join(home, 'elsewhere')], 'known project installs are named, not touched');
 });
 
-// ---- the server's switches (--require-signed, --model-ingest) are choices the wizard keeps: a restart by init or update must not drop one
+// ---- the server's switches (--require-signed, --model-ingest, --no-seals) are choices the wizard keeps: a restart by init or update must not drop one
 
-test('the wizard knows the two switches serve takes, by the names the server uses', () => {
-  assert.deepEqual(SWITCHES.map((w) => [w.flag, w.opt, w.stat]), [['--require-signed', 'requireSigned', 'require_signed'], ['--model-ingest', 'modelIngest', 'model_ingest']]);
+test('the wizard knows the three switches serve takes, by the names the server uses', () => {
+  assert.deepEqual(SWITCHES.map((w) => [w.flag, w.opt, w.stat]), [['--require-signed', 'requireSigned', 'require_signed'], ['--model-ingest', 'modelIngest', 'model_ingest'],
+    ['--no-seals', 'noSeals', 'no_seals']]);
+});
+
+test('the flag that turns a switch off again: --x gives --no-x, and --no-x gives --x', () => {
+  assert.equal(noFlag('--model-ingest'), '--no-model-ingest');
+  assert.equal(noFlag('--no-seals'), '--seals');
 });
 
 test('the server is started with every choice the wizard keeps, its switches included', () => {
@@ -368,6 +374,8 @@ test('the server is started with every choice the wizard keeps, its switches inc
   assert.deepEqual(serveArgs({ signed: false, ingest: false }, 'S', 7447), base);
   assert.deepEqual(serveArgs({ ingest: true }, 'S', 7447), [...base, '--model-ingest']);
   assert.deepEqual(serveArgs({ signed: true, ingest: true }, 'S', 7447), [...base, '--require-signed', '--model-ingest']);
+  assert.deepEqual(serveArgs({ unsealed: true }, 'S', 7447), [...base, '--no-seals']);
+  assert.deepEqual(serveArgs({ unsealed: false }, 'S', 7447), base, 'seals are on unless the switch is: no flag for that');
 });
 
 test('a switch: init\'s flag decides; without one it stays on once recorded or running, and is never forgotten', () => {
@@ -391,8 +399,11 @@ test('init takes each switch as a flag: on, off with --no-, absent when neither 
     await init('--no-model-ingest', '--require-signed');
     assert.equal(await init('--model-ingest', '--no-model-ingest'), 2);
     assert.equal(await init('--require-signed', '--no-require-signed'), 2);
+    await init('--no-seals');
+    await init('--seals');
+    assert.equal(await init('--no-seals', '--seals'), 2);
   } finally { process.stderr.write = err; }
-  assert.deepEqual(got, [{}, { modelIngest: true }, { requireSigned: true, modelIngest: false }]);
+  assert.deepEqual(got, [{}, { modelIngest: true }, { requireSigned: true, modelIngest: false }, { noSeals: true }, { noSeals: false }]);
 });
 
 for (const w of SWITCHES) {
@@ -506,7 +517,10 @@ test('init --update: saved choices beat detection (ghost off in install.json, gh
 });
 
 test('the words init and status use for the switches', () => {
-  const [signed, ingest] = SWITCHES;
+  const [signed, ingest, unsealed] = SWITCHES;
+  assert.deepEqual([unsealed.short, ...unsealed.does, ...unsealed.stops], ['records not sealed', 'writes no seals and does not check its records',
+    'seals and checks its records', 'the running server still seals its records', 'the running server still writes no seals']);
+  assert.match(unsealed.heed, /^Seals are off: an edit made to \.memory\/ outside the server will not be noticed\..*init --seals/); // said each time a server is left running without them
   assert.deepEqual([signed.short, ...signed.does, ...signed.stops], ['stamped requests only', 'takes stamped requests only', 'also takes requests without a stamp',
     'the running server does not require stamps yet', 'the running server still requires stamps']);
   assert.match(ingest.short, /model may write turns/);

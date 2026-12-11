@@ -34,6 +34,8 @@ const HELP = `Spookling Memory
   spookling import <file>   restore an archive into an empty memory
   spookling reset [--note "<why>"] [--yes]   start the memory fresh from now; nothing is deleted (asks first)
   spookling reset --undo    reverse the last reset
+  spookling check           what the memory server found changed in log.jsonl or judgements.jsonl from outside it,
+                            or could not confirm; asks before marking it as seen, and only at a terminal
   spookling status          is the server up, which harness is wired (project and user files)
   spookling uninstall       remove the hooks and MCP entry, keep .memory/
   spookling help            this list (also -h, --help)
@@ -77,6 +79,9 @@ const HELP = `Spookling Memory
   --model-ingest    init: the local memory server offers the memory_ingest MCP tool, so the model may write turns into
                     the log itself (off by default: the hooks record the conversation). Kept by later init and update runs
   --no-model-ingest  init: turn that off again
+  --no-seals        init: the local memory server does not seal or check .memory/'s two records, so an edit made to them
+                    outside the server is not noticed (on by default). Kept by later init and update runs
+  --seals           init: turn seals back on
   --no-anim         skip the animation (also skipped when NO_COLOR is set or output is not a terminal)
   --fast            demo only: no pauses (any key also skips the current one)
   --frames N        demo only: print N frames from across the intro, one after another, and stop
@@ -345,7 +350,7 @@ async function route(args, deps) {
       const r = await fns.backfill({ project, home, env, since, all: args.includes('--all') });
       return r.error ? 1 : 0;
     }
-    case 'api': case 'export': case 'import': case 'reset':
+    case 'api': case 'export': case 'import': case 'reset': case 'check':
       return localCommand(cmd, args, { cwd, home, usage, readStdin: deps.readStdin || readStdin, ask: deps.ask || readLine,
         tty: deps.tty ?? !!(process.stdin.isTTY && process.stdout.isTTY),
         ...(deps.write && { write: deps.write }), ...(deps.error && { error: deps.error }), ...(deps.call && { call: deps.call }) });

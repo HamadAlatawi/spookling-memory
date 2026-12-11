@@ -163,7 +163,9 @@ def memory_export(path: str, overwrite: bool = False) -> str:
 
 @server.tool()
 def memory_import(path: str) -> dict:
-    """Restore an archive from ~/.spookling/exports/ (written by memory_export) into this (empty) memory and rebuild every view."""
+    """Restore an archive from ~/.spookling/exports/ (written by memory_export) into this (empty) memory and rebuild every view.
+    An archive that was changed after it was written is refused and nothing is loaded. If the reply has a `note`, part of
+    the archive could not be verified: tell the user what it says."""
     return call("/v1/import", raw=_export_path(path).read_bytes())
 
 

@@ -437,8 +437,9 @@ function keysFile(text, keys) {
 }
 const envValue = (text, k) => text.match(new RegExp(`^${k}=(.+)$`, 'm'))?.[1]?.trim();
 
-/** The switches `serve` reads once, when it starts, each off by default. init takes one as `flag` (on) or its --no- form
- *  (off) and keeps it (see switchChoice). opt: init's option and the install.json field; stat: the /v1/stats field; ctx: where a
+/** The switches `serve` reads once, when it starts, each off by default: a state other than the default, which only a
+ *  person sets. init takes one as `flag` (on) or its noFlag form (off) and keeps it (see switchChoice); for --no-seals, "on"
+ *  means seals are off. opt: init's option and the install.json field; stat: the /v1/stats field; ctx: where a
  *  run keeps its answer; short: how status and init name it when on; does: what a running server does with it on, then off;
  *  stops: why a run stops when the running server lacks it, then when it still has it. */
 export const SWITCHES = [
@@ -450,9 +451,14 @@ export const SWITCHES = [
     stops: ['the running server does not offer memory_ingest yet', 'the running server still offers memory_ingest'],
     // said each time init or update leaves a server running with the switch on: the user's yes is then the only check
     heed: 'memory_ingest asks you before each write. Read the lines before you say yes: an approved line stays for good and counts as your own words.' },
+  { flag: '--no-seals', opt: 'noSeals', stat: 'no_seals', ctx: 'unsealed', short: 'records not sealed',
+    does: ['writes no seals and does not check its records', 'seals and checks its records'],
+    stops: ['the running server still seals its records', 'the running server still writes no seals'],
+    // said each time init or update leaves a server running with seals off, the one moment the user sees it start
+    heed: 'Seals are off: an edit made to .memory/ outside the server will not be noticed. Run init --seals to turn them back on.' },
 ];
-/** The flag that turns `flag` off: --x → --no-x. */
-export const noFlag = (flag) => flag.replace('--', '--no-');
+/** The flag that turns `flag` off again: --x → --no-x, and --no-x → --x. */
+export const noFlag = (flag) => (flag.startsWith('--no-') ? `--${flag.slice(5)}` : flag.replace('--', '--no-'));
 const eachSwitch = (value) => Object.fromEntries(SWITCHES.map((w) => [w.opt, value(w)]));
 
 /** What init and update run `uv` with to start the server. Every choice the wizard keeps has to be here, or a
@@ -733,10 +739,12 @@ export async function initUpdate({ project = process.cwd(), home = homedir(), pr
   return code;
 }
 
-export async function init({ anim = true, project = process.cwd(), scope = 'project', dry = false, fast = false, ghost = true, allowShare, requireSigned, modelIngest, mode, home, login } = {}) {
+export async function init({ anim = true, project = process.cwd(), scope = 'project', dry = false, fast = false, ghost = true, allowShare, mode, home, login, ...switches } = {}) {
   const label = dry ? DEMO_LABEL : '';
   await play({ anim: anim && !fast, keep: fits(anim), label });
-  const ctx = { ...newCtx(project, scope), ghost, allowShare, ...(requireSigned !== undefined && { requireSigned }), ...(modelIngest !== undefined && { modelIngest }), ...(mode && { mode }), ...(home && { home }), ...(login && { login }) };
+  // each of the SWITCHES only when its flag was given: undefined leaves the choice to switchChoice
+  const given = Object.fromEntries(SWITCHES.filter((w) => switches[w.opt] !== undefined).map((w) => [w.opt, switches[w.opt]]));
+  const ctx = { ...newCtx(project, scope), ghost, allowShare, ...given, ...(mode && { mode }), ...(home && { home }), ...(login && { login }) };
   const demo = dry ? demoInput(fast) : null;
   const st = stage({ anim, label, hold: fast ? 0 : 1200 });
   Object.assign(ctx, { dry, say: st.say, beat: demo?.beat ?? ctx.beat });
@@ -1333,6 +1341,19 @@ export async function status(project = process.cwd(), get = stats, home = homedi
   for (const a of Array.isArray(s?.address_alerts) ? s.address_alerts.slice(-3) : []) {
     line('address', `${a.at}: ${a.what}. The server put its own file back; details in .memory/server.log`, false);
   }
+  // what the server's checks found in the two records and the user has not marked as seen (integrity.py words them):
+  // those a seal carries, then those that still wait for one (they cannot be marked yet)
+  const unseen = Array.isArray(s?.integrity?.unseen) ? s.integrity.unseen : [];
+  const waiting = Array.isArray(s?.integrity?.waiting) ? s.integrity.waiting : [];
+  const found = [...unseen, ...waiting];
+  for (const f of found.slice(-3)) line('records', `${f?.at ? `${f.at}: ` : ''}${String(f?.says ?? 'a finding this version cannot read')}`, false);
+  if (found.length) line('records', `${found.length > 3 ? `${found.length - 3} more before these. ` : ''}Run spookling check in a terminal to see ${found.length === 1 ? 'it' : 'them'}${waiting.length ? '' : ' and mark as seen'}`, false);
+  // why the records' end could not be held against a slip at this start (integrity.py words it). The server raises a
+  // finding as well, shown above; this line gives the reason
+  if (typeof s?.integrity?.unconfirmed === 'string') line('records', s.integrity.unconfirmed, false);
+  // this server could not write its slip, so the finding above comes back at every start (integrity.py words it,
+  // with the way out)
+  if (typeof s?.integrity?.slip_error === 'string') line('records', s.integrity.slip_error, false);
   const { refs, hookRefs, track } = refTracker();
   const { where, events } = scanClaude({ project, home, ctx, line, track });
   const hookFiles = claudeHookFiles(cloudOn), nHooks = Object.keys(hookFiles).length;

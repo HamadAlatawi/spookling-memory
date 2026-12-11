@@ -55,7 +55,8 @@ process.stdin.on('end', async () => {
       pulse.write(p, { event: 'prompt', up: local.awake(r) });
       return emitOnlySession(p);
     }
-    // alert: the server's word for the user when its address file was touched (address.py, Watch); not a count
+    // alert: the server's word for the user, not a count: its address file was touched (address.py, Watch), or the
+    // records were changed outside the server and not yet marked as seen (integrity.notice)
     const { alert, ...c } = pulse.counts(r.pulse);
     pulse.write(p, { event: 'prompt', up: true, ...c });
     let body = r.text;

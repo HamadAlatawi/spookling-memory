@@ -56,6 +56,10 @@ class NoteIn(BaseModel):
     note: str = ""
 
 
+class SeenIn(BaseModel):
+    upto: str  # the seal of the last finding the user was shown (integrity.unseen)
+
+
 def create_app(store: Store, secret: str | None = None, require_signed: bool = False, watch=None,
                model_ingest: bool = False) -> FastAPI:
     """`model_ingest` (serve --model-ingest): turns written by the memory_ingest MCP tool are taken. Off, they are
@@ -126,12 +130,19 @@ def create_app(store: Store, secret: str | None = None, require_signed: bool = F
 
     @app.post("/v1/import")
     async def import_(request: Request) -> dict:
-        events, decisions, _ = read_archive(io.BytesIO(await request.body()))
-        return await run_in_threadpool(store.restore, events, decisions)
+        """A changed archive is a 409 and loads nothing; `note` in the reply says what could not be verified."""
+        log, dec, _ = read_archive(io.BytesIO(await request.body()))
+        return await run_in_threadpool(store.restore, log, dec)
+
+    @app.post("/v1/integrity/seen")
+    def seen(s: SeenIn) -> dict:
+        """The user looked at what the checks found (`spookling check`): the notice under each prompt stops. On purpose
+        there is no MCP tool for it: the model is not the one who should say the user has looked."""
+        return store.seen(s.upto)
 
     @app.get("/v1/stats")
     def stats() -> dict:
-        return store.stats() | {"require_signed": require_signed, "model_ingest": model_ingest,
+        return store.stats() | {"require_signed": require_signed, "model_ingest": model_ingest, "no_seals": not store.seals,
                                 "address_alerts": watch.report() if watch else []}
 
     said: set[str] = set()
@@ -159,9 +170,12 @@ def create_app(store: Store, secret: str | None = None, require_signed: bool = F
         except Exception as e:  # noqa: BLE001  # a hook never fails Claude Code: no recall this time
             hooks.LOG.warning("hook %s: answered with nothing (%s: %s)", event, type(e).__name__, e)
             body, pulse = {}, {}
-        alert = watch.tell() if watch is not None and event == "user-prompt-submit" else None
-        if alert:
-            pulse = {**pulse, "alert": alert}
+        if event == "user-prompt-submit":
+            # for the user, not the model: the address file was touched (told once), the records were changed
+            # outside the server (told on every prompt until the user marks it as seen)
+            alerts = [a for a in (watch.tell() if watch is not None else None, store.notice()) if a]
+            if alerts:
+                pulse = {**pulse, "alert": " ".join(alerts)}
         return JSONResponse(body, headers={hooks.PULSE: json.dumps(pulse, separators=(",", ":"))} if pulse else None)
 
     app.add_middleware(Stamps, secret=secret, pulse_header=hooks.PULSE, required=require_signed)
@@ -177,15 +191,16 @@ def quietly(store, event: str, payload: dict) -> None:
 
 
 def serve(folder: str, port: int = PORT, require_signed: bool = False, model_ingest: bool = False,
-          watch_s: float = address.PERIOD_S, **adapter) -> None:
+          watch_s: float = address.PERIOD_S, seals: bool = True, **adapter) -> None:
     """Listens at once; the folder opens in the background, 503 until then. `port`, or a free one when it is taken:
     callers find the server through its address file, not by the port. `require_signed`: only requests that carry
     this server's stamp are taken (see signing.py); off, any program on this machine may call. `model_ingest`: the
     memory_ingest MCP tool is offered and its turns are taken; off, the model has no write tool. `watch_s`: how often
-    the server looks at its own address file (address.Watch)."""
+    the server looks at its own address file (address.Watch). `seals` (off with serve --no-seals): the records are
+    sealed and checked (integrity.py, Store)."""
     import uvicorn
 
-    store = Store(folder, background=True, wait=WAIT, **adapter)  # the folder's lock first: one address file per folder
+    store = Store(folder, background=True, wait=WAIT, seals=seals, **adapter)  # the folder's lock first: one address file per folder
     try:
         sock = address.bind(HOST, port)
     except OSError:
@@ -213,6 +228,9 @@ def serve(folder: str, port: int = PORT, require_signed: bool = False, model_ing
         hooks.LOG.info("stamped requests only (--require-signed): a request without this server's stamp gets 401")
     if model_ingest:
         hooks.LOG.info("the model may write turns (--model-ingest): the memory_ingest MCP tool is offered")
+    if not seals:
+        hooks.LOG.warning("seals are off (--no-seals): log.jsonl and judgements.jsonl are not sealed or checked, so an "
+                          "edit made to them outside the server will not be noticed")
 
     def opened():
         store.ready.wait()

@@ -258,5 +258,6 @@ def test_the_serve_flag_reaches_the_server(monkeypatch):
     spookling_memory.main(["serve", "--folder", "x"])
     spookling_memory.main(["serve", "--folder", "x", "--require-signed"])
     spookling_memory.main(["serve", "--folder", "x", "--model-ingest"])
-    off = {"require_signed": False, "model_ingest": False}
-    assert calls == [off, off | {"require_signed": True}, off | {"model_ingest": True}]
+    spookling_memory.main(["serve", "--folder", "x", "--no-seals"])
+    off = {"require_signed": False, "model_ingest": False, "seals": True}
+    assert calls == [off, off | {"require_signed": True}, off | {"model_ingest": True}, off | {"seals": False}]

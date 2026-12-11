@@ -33,7 +33,9 @@ def test_every_endpoint(open_store):
 
     other = client(open_store("b"))
     restored = other.post("/v1/import", content=archive.content, headers={"content-type": "application/octet-stream"})
-    assert restored.json() == {"events": 12, "judgements": stats["n_decisions"]}
+    # one ruling was still owed when the archive was made: the import makes it, as the source did at its next question,
+    # and then seals what it wrote
+    assert restored.json() == {"events": 12, "judgements": stats["n_decisions"] + 1}
     assert other.post("/v1/retrieve", json=q).json() == got
     again = other.post("/v1/import", content=archive.content, headers={"content-type": "application/octet-stream"})
     assert again.status_code == 409 and "not empty" in again.json()["detail"]
