@@ -59,7 +59,7 @@ class NoteIn(BaseModel):
 def create_app(store: Store, secret: str | None = None, require_signed: bool = False, watch=None) -> FastAPI:
     if require_signed and not secret:
         raise ValueError("require_signed needs the server's secret: there is nothing to check a stamp against")
-    app = FastAPI(title="Spookling Memory", version="0.2.8")
+    app = FastAPI(title="Spookling Memory", version="0.2.9")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
 
     @app.middleware("http")
