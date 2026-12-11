@@ -48,7 +48,7 @@ const PATTERNS = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))/g, MASK],
   [/\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S+/gi, MASK],
   [/\b(?:set-)?cookie\s*:\s*[^\r\n]+/gi, MASK],
-  [/\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g, MASK], // JWT: header.payload.signature
+  [/\beyJ[A-Za-z0-9_-]{5,1000}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g, MASK], // JWT: header.payload.signature
   [/\b([a-z][a-z0-9+.-]{0,20}:\/\/)[^\s:/@]+:[^\s/]+@/gi, `$1${MASK}@`], // scheme://user:pass@host; pass runs to the last @
   [/([?&](?:token|access_token|api[_-]?key|key|password|secret|sig|signature)=)[^&\s#]+/gi, `$1${MASK}`],
   [/(\bcurl\b[^\n]{0,500}?\s-u\s+)\S+:\S+/gi, `$1${MASK}`], // curl -u user:pass (-u within 500 characters of curl, so a long run of "curl" is not rescanned to the end of the line from each one)
